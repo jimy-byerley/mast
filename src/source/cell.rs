@@ -1,1 +1,353 @@
 //! cells seen by the modems, from oFono (org.nemomobile.ofono.CellInfo, org.ofono.NetworkRegistration)
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use dbus::arg::{prop_cast, PropMap, RefArg};
+use dbus::blocking::Connection;
+use dbus::Path;
+
+use super::{ApKey, Reading, Snapshot, Source, Tech};
+
+const SERVICE: &str = "org.ofono";
+const TIMEOUT: Duration = Duration::from_secs(3);
+
+/// LTE downlink channel ranges of the bands met in Europe: first channel, last channel, band
+const LTE_BANDS: [(i64, i64, u32); 9] = [
+    (0, 599, 1),
+    (1200, 1949, 3),
+    (2750, 3449, 7),
+    (3450, 3799, 8),
+    (6150, 6449, 20),
+    (9210, 9659, 28),
+    (9870, 9919, 31),
+    (37750, 38249, 38),
+    (38650, 39649, 40),
+];
+
+fn lte_band(earfcn: i64) -> Option<u32> {
+    LTE_BANDS
+        .iter()
+        .find(|(first, last, _)| (*first..=*last).contains(&earfcn))
+        .map(|(_, _, band)| *band)
+}
+
+/// oFono reports powers and ratios as positive numbers, to be negated
+fn negative(value: i64) -> f64 {
+    -(value.abs() as f64)
+}
+
+/// one cell from what `org.nemomobile.ofono.Cell.GetAll` answers.
+///
+/// `kind` is the cell type (`gsm`, `wcdma`, `lte`, `nr`). values the modem does not report are
+/// absent from `props`
+pub fn reading(kind: &str, registered: bool, props: &BTreeMap<String, i64>) -> Option<Reading> {
+    let get = |name: &str| props.get(name).copied();
+    let (tech, channel, code, code_name) = match kind {
+        "gsm" => (Tech::Gsm, get("arfcn"), get("bsic"), "BSIC"),
+        "wcdma" => (Tech::Umts, get("uarfcn"), get("psc"), "PSC"),
+        "lte" => (Tech::Lte, get("earfcn"), get("pci"), "PCI"),
+        "nr" => (Tech::Nr, get("nrarfcn"), get("pci"), "PCI"),
+        _ => return None,
+    };
+    let (strength, quality) = match tech {
+        Tech::Lte | Tech::Nr => {
+            let (power, ratio) = if tech == Tech::Lte { ("rsrp", "rsrq") } else { ("ssRsrp", "ssRsrq") };
+            (
+                get(power).map(negative),
+                // -3 dB is the best there is, -20 dB unusable
+                get(ratio).map(|ratio| ((negative(ratio) + 20.0) / 17.0).clamp(0.0, 1.0)),
+            )
+        }
+        Tech::Gsm | Tech::Umts => (
+            // 0 to 31 in steps of 2 dB from -113 dBm, 99 when unknown
+            get("signalStrength").filter(|level| (0..=31).contains(level)).map(|level| -113.0 + 2.0 * level as f64),
+            // 0 (best) to 7, 99 when unknown
+            get("bitErrorRate").filter(|rate| (0..=7).contains(rate)).map(|rate| 1.0 - rate as f64 / 7.0),
+        ),
+    };
+    let name = match tech {
+        // a cell id holds the station (eNB) and its sector
+        Tech::Lte => get("ci").map(|ci| format!("{}-{}", ci >> 8, ci & 0xff)),
+        Tech::Nr => get("nci").map(|nci| nci.to_string()),
+        Tech::Umts => get("cid").map(|cid| (cid & 0xffff).to_string()),
+        Tech::Gsm => get("cid").map(|cid| cid.to_string()),
+    };
+    let label = match code {
+        Some(code) => format!("{code_name} {code}"),
+        None => tech.name().to_owned(),
+    };
+
+    let mut values = vec![
+        ("type".to_owned(), tech.name().to_owned()),
+        ("registered".to_owned(), if registered { "yes" } else { "no" }.to_owned()),
+    ];
+    if let Some(strength) = strength {
+        values.push(("strength".to_owned(), format!("{strength:.0} dBm")));
+    }
+    for (key, value) in props {
+        let value = *value;
+        let text = match key.as_str() {
+            "rsrp" | "ssRsrp" | "csiRsrp" => format!("{:.0} dBm", negative(value)),
+            "rsrq" | "ssRsrq" | "csiRsrq" => format!("{:.0} dB", negative(value)),
+            "rssnr" => format!("{:.1} dB", value as f64 / 10.0),
+            "ci" => format!("{value} (station {}, sector {})", value >> 8, value & 0xff),
+            "earfcn" => match lte_band(value) {
+                Some(band) => format!("{value} (band {band})"),
+                None => value.to_string(),
+            },
+            "timingAdvance" => match tech {
+                Tech::Lte => format!("{value} (about {} m)", value * 78),
+                Tech::Gsm => format!("{value} (about {} m)", value * 550),
+                _ => value.to_string(),
+            },
+            _ => value.to_string(),
+        };
+        values.push((key.clone(), text));
+    }
+
+    Some(Reading {
+        key: ApKey { tech, channel: channel.unwrap_or(-1), code: code.unwrap_or(-1) },
+        connected: registered,
+        strength,
+        quality,
+        label,
+        name,
+        values,
+    })
+}
+
+/// name shown for a metric, and what it means
+pub fn describe(key: &str) -> (&'static str, &'static str) {
+    match key {
+        "type" => ("Technology", "Generation of the network this cell belongs to: 2G (GSM), 3G (UMTS), 4G (LTE) or 5G (NR)."),
+        "registered" => ("Connected", "Whether the phone is attached to this cell. The other cells are neighbours the phone measures to decide when to change cell."),
+        "strength" => ("Strength", "Power received from this cell, the value drawn on the charts. From -44 dBm (next to the antenna) down to -140 dBm (nothing left). Each 10 dB less is ten times less power."),
+        "mcc" => ("Country code", "Mobile country code of the operator, for instance 208 for France."),
+        "mnc" => ("Network code", "Mobile network code: with the country code it identifies the operator."),
+        "ci" => ("Cell id", "Identity of the cell in the operator's network. It holds the number of the station (eNB) and the number of the sector or band on that station."),
+        "nci" => ("Cell id", "Identity of the 5G cell in the operator's network."),
+        "cid" => ("Cell id", "Identity of the cell in its location area."),
+        "pci" => ("Physical cell id", "Code (0 to 503 in 4G) telling the cells of a same channel apart. It is all the phone knows about a neighbour cell, and it is reused across the country."),
+        "psc" => ("Scrambling code", "Code (0 to 511) telling the 3G cells of a same channel apart."),
+        "bsic" => ("Station code", "Base station identity code, telling the 2G cells of a same channel apart."),
+        "tac" => ("Tracking area", "Group of cells the network pages together to reach the phone. Changing area makes the phone report to the network."),
+        "lac" => ("Location area", "Group of cells the network pages together to reach the phone."),
+        "earfcn" => ("Channel", "Number of the 4G radio channel (EARFCN), which gives the band. Low bands such as 20 (800 MHz) or 28 (700 MHz) carry far and through walls but are narrow; high bands such as 3 (1800 MHz) or 7 (2600 MHz) are faster and shorter in range."),
+        "uarfcn" => ("Channel", "Number of the 3G radio channel (UARFCN), which gives the band."),
+        "arfcn" => ("Channel", "Number of the 2G radio channel (ARFCN), which gives the band."),
+        "nrarfcn" => ("Channel", "Number of the 5G radio channel (NR-ARFCN), which gives the band."),
+        "signalStrength" => ("Signal level", "Raw level given by the modem. In 2G and 3G it goes from 0 to 31 in steps of 2 dB starting at -113 dBm. In 4G this modem seems to always answer 31."),
+        "rsrp" => ("RSRP", "Reference signal received power: strength of this cell alone. Above -80 dBm is excellent, -80 to -95 good, -95 to -110 fair, below -110 poor."),
+        "rsrq" => ("RSRQ", "Reference signal received quality: how clean the signal is among everything received on the channel. Above -10 dB is good, -10 to -15 fair, below -15 poor. It drops with interference from other cells and when the cell is busy. It gives the color on the charts."),
+        "rssnr" => ("Signal to noise", "Reference signal to noise ratio. Above 20 dB is excellent, below 0 dB poor. This modem seems to always answer 0."),
+        "cqi" => ("Channel quality", "Channel quality indicator the phone reports to the cell, 0 to 15. The cell picks the transmission speed from it."),
+        "timingAdvance" => ("Timing advance", "How early the phone has to transmit for its signal to arrive on time, which grows with the distance to the antenna: about 78 m per unit in 4G, 550 m in 2G."),
+        "bitErrorRate" => ("Bit error rate", "Share of wrong bits received, 0 (best) to 7. It gives the color on the charts in 2G and 3G."),
+        "ssRsrp" => ("SS-RSRP", "Strength of the 5G cell, measured on its synchronization signal."),
+        "ssRsrq" => ("SS-RSRQ", "Quality of the 5G cell, measured on its synchronization signal."),
+        "ssSinr" => ("SS-SINR", "Signal to interference and noise ratio of the 5G cell."),
+        "csiRsrp" => ("CSI-RSRP", "Strength of the 5G cell, measured on its channel state reference signal."),
+        "csiRsrq" => ("CSI-RSRQ", "Quality of the 5G cell, measured on its channel state reference signal."),
+        "csiSinr" => ("CSI-SINR", "Signal to interference and noise ratio, measured on the channel state reference signal."),
+        _ => ("", "Value reported by the modem."),
+    }
+}
+
+/// the cells of every modem, read from oFono on the system bus.
+///
+/// the connection is kept for the life of the source: oFono only refreshes the cells while a
+/// client that asked for them stays connected
+pub struct OfonoSource {
+    bus: Connection,
+}
+
+impl OfonoSource {
+    pub fn new() -> Result<Self, String> {
+        let bus = Connection::new_system().map_err(|error| format!("no system bus: {error}"))?;
+        Ok(OfonoSource { bus })
+    }
+
+    fn cells(&self, modem: &Path, readings: &mut Vec<Reading>) {
+        let proxy = self.bus.with_proxy(SERVICE, modem, TIMEOUT);
+        let cells: Result<(Vec<Path>,), dbus::Error> =
+            proxy.method_call("org.nemomobile.ofono.CellInfo", "GetCells", ());
+        let Ok((cells,)) = cells else { return };
+        for cell in cells {
+            let proxy = self.bus.with_proxy(SERVICE, &cell, TIMEOUT);
+            let all: Result<(i32, String, bool, PropMap), dbus::Error> =
+                proxy.method_call("org.nemomobile.ofono.Cell", "GetAll", ());
+            let Ok((_, kind, registered, props)) = all else { continue };
+            let props: BTreeMap<String, i64> = props
+                .iter()
+                .filter_map(|(key, value)| Some((key.clone(), value.0.as_i64()?)))
+                .collect();
+            readings.extend(reading(&kind, registered, &props));
+        }
+    }
+
+    /// name of the operator the modem is registered to
+    fn network(&self, modem: &Path) -> Option<String> {
+        let proxy = self.bus.with_proxy(SERVICE, modem, TIMEOUT);
+        let (props,): (PropMap,) =
+            proxy.method_call("org.ofono.NetworkRegistration", "GetProperties", ()).ok()?;
+        prop_cast::<String>(&props, "Name").cloned().filter(|name| !name.is_empty())
+    }
+
+    /// address of the phone on its active mobile data connection
+    fn address(&self, modem: &Path) -> Option<String> {
+        let proxy = self.bus.with_proxy(SERVICE, modem, TIMEOUT);
+        let (contexts,): (Vec<(Path, PropMap)>,) =
+            proxy.method_call("org.ofono.ConnectionManager", "GetContexts", ()).ok()?;
+        for (_, props) in &contexts {
+            if prop_cast::<bool>(props, "Active") != Some(&true) {
+                continue;
+            }
+            if prop_cast::<String>(props, "Type").map(String::as_str) != Some("internet") {
+                continue;
+            }
+            for settings in ["Settings", "IPv6.Settings"] {
+                let found = props.get(settings).and_then(|settings| entry(&settings.0, "Address"));
+                if found.is_some() {
+                    return found;
+                }
+            }
+        }
+        None
+    }
+}
+
+/// text under `key` in a dictionary whose type is only known when it is read
+fn entry(dict: &dyn RefArg, key: &str) -> Option<String> {
+    let mut items = dict.as_iter()?;
+    while let Some(name) = items.next() {
+        let value = items.next()?;
+        if name.as_str() == Some(key) {
+            return value.as_str().map(str::to_owned).filter(|text| !text.is_empty());
+        }
+    }
+    None
+}
+
+impl Source for OfonoSource {
+    fn poll(&mut self, time: f64) -> Result<Snapshot, String> {
+        let proxy = self.bus.with_proxy(SERVICE, "/", TIMEOUT);
+        let (modems,): (Vec<(Path, PropMap)>,) = proxy
+            .method_call("org.ofono.Manager", "GetModems", ())
+            .map_err(|error| format!("oFono does not answer: {error}"))?;
+        let mut snapshot = Snapshot { time, ..Snapshot::default() };
+        for (modem, props) in &modems {
+            // the modem path is not fixed: the SIM in use can be on any of them
+            let has = |interface: &str| {
+                prop_cast::<Vec<String>>(props, "Interfaces")
+                    .map_or(false, |interfaces| interfaces.iter().any(|name| name == interface))
+            };
+            if has("org.nemomobile.ofono.CellInfo") {
+                self.cells(modem, &mut snapshot.readings);
+            }
+            if snapshot.network.is_none() && has("org.ofono.NetworkRegistration") {
+                snapshot.network = self.network(modem);
+            }
+            if snapshot.address.is_none() && has("org.ofono.ConnectionManager") {
+                snapshot.address = self.address(modem);
+            }
+        }
+        Ok(snapshot)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn props(items: &[(&str, i64)]) -> BTreeMap<String, i64> {
+        items.iter().map(|(key, value)| ((*key).to_owned(), *value)).collect()
+    }
+
+    fn value<'a>(reading: &'a Reading, key: &str) -> Option<&'a str> {
+        reading.values.iter().find(|(name, _)| name == key).map(|(_, text)| text.as_str())
+    }
+
+    /// the serving cell read on a Jolla C2 on 2026-12-09
+    #[test]
+    fn serving_lte_cell() {
+        let cell = reading(
+            "lte",
+            true,
+            &props(&[
+                ("mcc", 208), ("mnc", 20), ("ci", 132422406), ("pci", 106), ("tac", 30127),
+                ("earfcn", 6200), ("signalStrength", 31), ("rsrp", 97), ("rsrq", 12), ("rssnr", 0),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(cell.key, ApKey { tech: Tech::Lte, channel: 6200, code: 106 });
+        assert!(cell.connected);
+        assert_eq!(cell.strength, Some(-97.0));
+        assert!((cell.quality.unwrap() - 8.0 / 17.0).abs() < 1e-9);
+        assert_eq!(cell.label, "PCI 106");
+        assert_eq!(cell.name.as_deref(), Some("517275-6"));
+        assert_eq!(value(&cell, "rsrp"), Some("-97 dBm"));
+        assert_eq!(value(&cell, "rsrq"), Some("-12 dB"));
+        assert_eq!(value(&cell, "earfcn"), Some("6200 (band 20)"));
+        assert_eq!(value(&cell, "ci"), Some("132422406 (station 517275, sector 6)"));
+        assert_eq!(value(&cell, "timingAdvance"), None);
+    }
+
+    /// a neighbour read on the same phone: no identity beyond its code and channel
+    #[test]
+    fn neighbour_lte_cell() {
+        let cell = reading(
+            "lte",
+            false,
+            &props(&[("pci", 66), ("earfcn", 6200), ("signalStrength", 31), ("rsrp", 78), ("rsrq", 16), ("rssnr", 0)]),
+        )
+        .unwrap();
+        assert_eq!(cell.key, ApKey { tech: Tech::Lte, channel: 6200, code: 66 });
+        assert!(!cell.connected);
+        assert_eq!(cell.strength, Some(-78.0));
+        assert_eq!(cell.name, None);
+        assert_eq!(cell.label, "PCI 66");
+    }
+
+    #[test]
+    fn quality_is_bounded() {
+        let quality = |rsrq| reading("lte", false, &props(&[("rsrq", rsrq)])).unwrap().quality.unwrap();
+        assert_eq!(quality(3), 1.0);
+        assert_eq!(quality(1), 1.0);
+        assert_eq!(quality(20), 0.0);
+        assert_eq!(quality(30), 0.0);
+    }
+
+    #[test]
+    fn older_generations() {
+        let cell = reading(
+            "wcdma",
+            true,
+            &props(&[("lac", 1200), ("cid", 70000 + 65536), ("psc", 301), ("uarfcn", 10787), ("signalStrength", 14), ("bitErrorRate", 99)]),
+        )
+        .unwrap();
+        assert_eq!(cell.key, ApKey { tech: Tech::Umts, channel: 10787, code: 301 });
+        assert_eq!(cell.strength, Some(-85.0));
+        assert_eq!(cell.quality, None);
+        assert_eq!(cell.label, "PSC 301");
+
+        let cell = reading("gsm", false, &props(&[("arfcn", 77), ("bsic", 12), ("signalStrength", 99), ("bitErrorRate", 0)])).unwrap();
+        assert_eq!(cell.key.tech, Tech::Gsm);
+        assert_eq!(cell.strength, None);
+        assert_eq!(cell.quality, Some(1.0));
+    }
+
+    #[test]
+    fn unknown_type_is_left_out() {
+        assert_eq!(reading("unknown", false, &props(&[])), None);
+    }
+
+    #[test]
+    fn every_reported_metric_is_described() {
+        for key in ["type", "registered", "strength", "mcc", "mnc", "ci", "pci", "tac", "earfcn", "signalStrength", "rsrp", "rsrq", "rssnr", "cqi", "timingAdvance", "lac", "cid", "psc", "uarfcn", "bitErrorRate", "arfcn", "bsic"] {
+            let (label, description) = describe(key);
+            assert!(!label.is_empty(), "{key}");
+            assert!(!description.is_empty(), "{key}");
+        }
+    }
+}

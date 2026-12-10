@@ -22,6 +22,7 @@ exec "$SFDK" -c target="$TARGET" build-shell bash -c '
     export CARGO_TARGET_DIR=$HOME/cargo-target/mast
     export CARGO_PROFILE_DEV_DEBUG=0
     export QMAKE=/usr/bin/qmake
+    export PKG_CONFIG_ALLOW_CROSS=1
     export SB2_RUST_EXECVP_SHIM="/usr/bin/env LD_PRELOAD=/usr/lib/libsb2/libsb2.so.1 /usr/bin/env"
     export SB2_RUST_USE_REAL_EXECVP=Yes SB2_RUST_USE_REAL_FN=Yes SB2_RUST_NO_SPAWNVP=Yes
     export CARGO_BUILD_JOBS=1

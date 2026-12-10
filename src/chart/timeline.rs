@@ -1,1 +1,295 @@
-//! timeline chart: one line per access point, strength over time
+//! timeline chart: one line per access point, strength over time.
+//!
+//! positions are fractions: of the time window (0 oldest, 1 newest) and of the strength scale
+//! (0 weakest, 1 strongest). QML puts time along the long side of the screen
+
+use super::bucket;
+use crate::history::History;
+use crate::source::strength_fraction;
+
+/// a piece of line drawn in one go: same color and same width all along
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    pub track: usize,
+    pub connected: bool,
+    /// color on the quality scale, -1 for none
+    pub bucket: i32,
+    /// time and strength of each point
+    pub points: Vec<(f64, f64)>,
+}
+
+/// text at an end of a line
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tag {
+    pub track: usize,
+    pub time: f64,
+    pub strength: f64,
+    pub text: String,
+    /// at the newest end of the line
+    pub end: bool,
+}
+
+/// round end of a stretch of line the phone was attached to
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dot {
+    pub track: usize,
+    pub time: f64,
+    pub strength: f64,
+    /// color on the quality scale, -1 for none
+    pub bucket: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Timeline {
+    pub lines: Vec<Line>,
+    /// where the phone attached to an access point, and where it left it
+    pub dots: Vec<Dot>,
+    /// identifier of each access point at both ends of what is shown of its lines
+    pub tags: Vec<Tag>,
+    /// addresses of the phone, where they changed on the connected line
+    pub addresses: Vec<Tag>,
+}
+
+/// what shows of the history between the times `start` and `end`.
+///
+/// `columns` is the number of pixels along time: points falling on the same one are merged
+pub fn layout(history: &History, start: f64, end: f64, columns: usize) -> Timeline {
+    let mut timeline = Timeline::default();
+    if end <= start {
+        return timeline;
+    }
+    let place = |time: f64| (time - start) / (end - start);
+    let columns = columns.max(1) as f64;
+
+    for (index, track) in history.tracks.iter().enumerate() {
+        for segment in &track.segments {
+            // what is in the window, with one point more on each side so lines reach the edges
+            let first = segment.partition_point(|point| point.time < start).saturating_sub(1);
+            let last = (segment.partition_point(|point| point.time <= end) + 1).min(segment.len());
+            let shown = &segment[first..last];
+            if shown.is_empty() || shown[shown.len() - 1].time < start || shown[0].time > end {
+                continue;
+            }
+
+            let mut line: Option<Line> = None;
+            let mut column = f64::NEG_INFINITY;
+            for (rank, point) in shown.iter().enumerate() {
+                let position = (place(point.time), strength_fraction(point.strength));
+                let color = bucket(point.quality);
+                let same = line.as_ref().map_or(false, |line| line.connected == point.connected && line.bucket == color);
+                if same {
+                    // several points on one pixel: only the first and the last of the segment matter
+                    let here = (position.0 * columns).floor();
+                    if here == column && rank + 1 < shown.len() {
+                        continue;
+                    }
+                    column = here;
+                    line.as_mut().unwrap().points.push(position);
+                } else {
+                    // a piece ends where the next one starts, so the line has no hole
+                    if let Some(mut done) = line.take() {
+                        done.points.push(position);
+                        timeline.lines.push(done);
+                    }
+                    column = (position.0 * columns).floor();
+                    line = Some(Line { track: index, connected: point.connected, bucket: color, points: vec![position] });
+                }
+            }
+            timeline.lines.extend(line);
+
+            for (rank, point) in shown.iter().enumerate() {
+                let starts = rank == 0 || !shown[rank - 1].connected;
+                let ends = rank + 1 == shown.len() || !shown[rank + 1].connected;
+                if point.connected && (starts || ends) {
+                    timeline.dots.push(Dot {
+                        track: index,
+                        time: place(point.time),
+                        strength: strength_fraction(point.strength),
+                        bucket: bucket(point.quality),
+                    });
+                }
+            }
+
+            // the identifier at both ends of what shows, on the line
+            let at = |time: f64| -> f64 {
+                let after = shown.partition_point(|point| point.time < time).min(shown.len() - 1);
+                let before = after.saturating_sub(1);
+                let (a, b) = (&shown[before], &shown[after]);
+                if b.time <= a.time || time <= a.time {
+                    return strength_fraction(if time <= a.time { a.strength } else { b.strength });
+                }
+                let ratio = ((time - a.time) / (b.time - a.time)).clamp(0.0, 1.0);
+                strength_fraction(a.strength + (b.strength - a.strength) * ratio)
+            };
+            let from = shown[0].time.max(start);
+            let to = shown[shown.len() - 1].time.min(end);
+            timeline.tags.push(Tag { track: index, time: place(from), strength: at(from), text: track.id().to_owned(), end: false });
+            if to > from {
+                timeline.tags.push(Tag { track: index, time: place(to), strength: at(to), text: track.id().to_owned(), end: true });
+            }
+        }
+    }
+
+    for (time, address) in &history.addresses {
+        if *time < start || *time > end {
+            continue;
+        }
+        // on the line connected at that time
+        let on = history.tracks.iter().enumerate().find_map(|(index, track)| {
+            let point = track.segments.iter().flatten().find(|point| point.time >= *time)?;
+            (point.connected && point.time - time < crate::history::MAX_STEP).then_some((index, point.strength))
+        });
+        if let Some((track, strength)) = on {
+            timeline.addresses.push(Tag { track, time: place(*time), strength: strength_fraction(strength), text: address.clone(), end: false });
+        }
+    }
+    timeline
+}
+
+/// the track whose line passes closest to a point, within `reach` pixels.
+///
+/// `x` is along time and `y` along strength, both fractions; `width` and `height` are the sizes
+/// in pixels of these two directions
+pub fn hit(lines: &[Line], x: f64, y: f64, width: f64, height: f64, reach: f64) -> Option<usize> {
+    let mut best: Option<(f64, usize)> = None;
+    for line in lines {
+        let mut distance = f64::INFINITY;
+        if let [only] = line.points.as_slice() {
+            distance = ((only.0 - x) * width).hypot((only.1 - y) * height);
+        }
+        for pair in line.points.windows(2) {
+            let (ax, ay) = (pair[0].0 * width, pair[0].1 * height);
+            let (bx, by) = (pair[1].0 * width, pair[1].1 * height);
+            let (px, py) = (x * width, y * height);
+            let (dx, dy) = (bx - ax, by - ay);
+            let length = dx * dx + dy * dy;
+            let along = if length > 0.0 { (((px - ax) * dx + (py - ay) * dy) / length).clamp(0.0, 1.0) } else { 0.0 };
+            distance = distance.min((px - ax - along * dx).hypot(py - ay - along * dy));
+        }
+        if distance <= reach && best.map_or(true, |(nearest, _)| distance < nearest) {
+            best = Some((distance, line.track));
+        }
+    }
+    best.map(|(_, track)| track)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::history::tests::{cell, snapshot};
+    use crate::source::{STRENGTH_MAX, STRENGTH_MIN};
+
+    const MIDDLE: f64 = (STRENGTH_MIN + STRENGTH_MAX) / 2.0;
+
+    fn steady() -> History {
+        let mut history = History::default();
+        for step in 0..=20 {
+            history.push(snapshot(step as f64 * 5.0, vec![cell(1, true, MIDDLE), cell(2, false, STRENGTH_MIN)]));
+        }
+        history
+    }
+
+    #[test]
+    fn positions_are_fractions_of_the_window() {
+        let timeline = layout(&steady(), 0.0, 100.0, 1000);
+        assert_eq!(timeline.lines.len(), 2);
+        let line = &timeline.lines[0];
+        assert!(line.connected);
+        assert_eq!(line.points.len(), 21);
+        assert_eq!(line.points[0], (0.0, 0.5));
+        assert_eq!(line.points[20], (1.0, 0.5));
+        assert_eq!(timeline.lines[1].points[0], (0.0, 0.0));
+        assert!(!timeline.lines[1].connected);
+        assert_eq!(timeline.dots.len(), 2);
+        assert!(timeline.dots.iter().all(|dot| dot.track == 0 && dot.strength == 0.5));
+    }
+
+    #[test]
+    fn points_of_one_pixel_are_merged() {
+        let timeline = layout(&steady(), 0.0, 100.0, 4);
+        let line = &timeline.lines[0];
+        assert!(line.points.len() <= 6, "{}", line.points.len());
+        assert_eq!(line.points[0].0, 0.0);
+        assert_eq!(line.points[line.points.len() - 1].0, 1.0);
+    }
+
+    #[test]
+    fn lines_reach_the_edges_of_the_window() {
+        let timeline = layout(&steady(), 22.0, 58.0, 1000);
+        let line = &timeline.lines[0];
+        assert!(line.points[0].0 < 0.0);
+        assert!(line.points[line.points.len() - 1].0 > 1.0);
+        // identifiers stay inside
+        let tags: Vec<&Tag> = timeline.tags.iter().filter(|tag| tag.track == 0).collect();
+        assert_eq!(tags.len(), 2);
+        assert_eq!((tags[0].time, tags[0].end), (0.0, false));
+        assert_eq!((tags[1].time, tags[1].end), (1.0, true));
+        assert_eq!(tags[0].text, "cell1");
+        assert_eq!(tags[0].strength, 0.5);
+    }
+
+    #[test]
+    fn nothing_shows_out_of_the_window() {
+        let timeline = layout(&steady(), 500.0, 600.0, 1000);
+        assert!(timeline.lines.is_empty());
+        assert!(timeline.tags.is_empty());
+    }
+
+    #[test]
+    fn a_line_is_cut_where_the_connection_changes() {
+        let mut history = History::default();
+        for step in 0..10 {
+            history.push(snapshot(step as f64 * 5.0, vec![cell(1, step < 5, MIDDLE)]));
+        }
+        let timeline = layout(&history, 0.0, 45.0, 1000);
+        assert_eq!(timeline.lines.len(), 2);
+        assert!(timeline.lines[0].connected);
+        assert!(!timeline.lines[1].connected);
+        // the pieces touch
+        assert_eq!(timeline.lines[0].points.last(), timeline.lines[1].points.first());
+        // still one line: one identifier at each end
+        assert_eq!(timeline.tags.len(), 2);
+        // the connected stretch has a dot at each end
+        let dots: Vec<f64> = timeline.dots.iter().map(|dot| dot.time).collect();
+        assert_eq!(dots, [0.0, 20.0 / 45.0]);
+    }
+
+    #[test]
+    fn each_segment_has_its_identifiers() {
+        let mut history = History::default();
+        for step in 0..12 {
+            let mut cells = vec![cell(1, true, MIDDLE)];
+            if !(4..8).contains(&step) {
+                cells.push(cell(2, false, STRENGTH_MIN));
+            }
+            history.push(snapshot(step as f64 * 5.0, cells));
+        }
+        let timeline = layout(&history, 0.0, 55.0, 1000);
+        assert_eq!(timeline.tags.iter().filter(|tag| tag.track == 1).count(), 4);
+        assert_eq!(timeline.lines.iter().filter(|line| line.track == 1).count(), 2);
+    }
+
+    #[test]
+    fn address_changes_are_on_the_connected_line() {
+        let mut history = History::default();
+        for step in 0..10 {
+            let mut now = snapshot(step as f64 * 5.0, vec![cell(2, false, STRENGTH_MIN), cell(1, true, MIDDLE)]);
+            now.address = Some(if step < 6 { "10.0.0.1" } else { "10.0.0.2" }.to_owned());
+            history.push(now);
+        }
+        let timeline = layout(&history, 0.0, 45.0, 1000);
+        assert_eq!(timeline.addresses.len(), 2);
+        assert_eq!(timeline.addresses[1].text, "10.0.0.2");
+        assert_eq!(timeline.addresses[1].track, 1);
+        assert_eq!(timeline.addresses[1].strength, 0.5);
+        assert!((timeline.addresses[1].time - 30.0 / 45.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_nearest_line_is_hit() {
+        let timeline = layout(&steady(), 0.0, 100.0, 1000);
+        assert_eq!(hit(&timeline.lines, 0.5, 0.52, 1000.0, 500.0, 20.0), Some(0));
+        assert_eq!(hit(&timeline.lines, 0.5, 0.03, 1000.0, 500.0, 20.0), Some(1));
+        assert_eq!(hit(&timeline.lines, 0.5, 0.25, 1000.0, 500.0, 20.0), None);
+    }
+}

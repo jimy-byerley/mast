@@ -1,0 +1,618 @@
+//! the recording and the charts, as QML sees them
+
+use std::time::Duration;
+
+use qmetaobject::prelude::*;
+use qmetaobject::{QPointer, QVariantList, QVariantMap};
+
+use super::view::{Chart, View};
+use crate::chart::{self, state, timeline};
+use crate::history::History;
+use crate::recorder::{self, Recorder};
+use crate::source::cell::{self, OfonoSource};
+use crate::source::fake::FakeSource;
+use crate::source::{Snapshot, Source, STRENGTH_MAX, STRENGTH_MIN};
+
+/// time between two readings while the app or its cover shows, and while they do not
+const SHOWN: Duration = Duration::from_secs(5);
+const HIDDEN: Duration = Duration::from_secs(30);
+/// how far from a line a tap still selects it, pixels
+const REACH: f64 = 40.0;
+/// smallest angle between two identifiers around the state chart, turns
+const TAG_GAP: f64 = 0.055;
+/// steps between the marks of the time axis, seconds
+const TICKS: [f64; 10] = [10.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0, 3600.0, 7200.0];
+
+fn insert(map: &mut QVariantMap, key: &str, value: impl Into<QVariant>) {
+    map.insert(QString::from(key), value.into());
+}
+
+fn text(map: &mut QVariantMap, key: &str, value: &str) {
+    insert(map, key, QString::from(value));
+}
+
+#[allow(non_snake_case)]
+#[derive(QObject)]
+pub struct MastModel {
+    base: qt_base_class!(trait QObject),
+
+    /// `timeline` or `state`
+    chartType: qt_property!(QString; NOTIFY view_changed),
+    view_changed: qt_signal!(),
+
+    /// timeline: pieces of lines `{track, connected, bucket, selected, points: [time, strength, ...]}`
+    lines: qt_property!(QVariantList; NOTIFY timeline_changed),
+    /// round ends of the stretches the phone was attached to `{time, strength, bucket, selected}`
+    dots: qt_property!(QVariantList; NOTIFY timeline_changed),
+    /// identifiers at the ends of the lines `{track, time, strength, text, end, selected}`
+    tags: qt_property!(QVariantList; NOTIFY timeline_changed),
+    /// addresses of the phone `{time, strength, text}`
+    addressTags: qt_property!(QVariantList; NOTIFY timeline_changed),
+    /// marks of the time axis `{position, time (ms since the epoch), seconds (to be shown)}`
+    timeTicks: qt_property!(QVariantList; NOTIFY timeline_changed),
+    /// the time window moves with the newest point
+    following: qt_property!(bool; NOTIFY timeline_changed),
+    timeline_changed: qt_signal!(),
+
+    /// state chart: `{ring, inner, outer, sweep, bucket, connected, selected, text}`
+    arcs: qt_property!(QVariantList; NOTIFY state_changed),
+    /// identifiers around the state chart `{track, turn, tipTurn, tipRadius, text, selected}`
+    arcTags: qt_property!(QVariantList; NOTIFY state_changed),
+    /// identifier of the access point the phone is attached to
+    connectedId: qt_property!(QString; NOTIFY state_changed),
+    /// its technology, eg. `4G`
+    connectedType: qt_property!(QString; NOTIFY state_changed),
+    /// its strength and its quality as the modem gives it, eg. `-86 dBm` and `-11 dB`
+    connectedStrength: qt_property!(QString; NOTIFY state_changed),
+    connectedQuality: qt_property!(QString; NOTIFY state_changed),
+    /// name of the operator
+    network: qt_property!(QString; NOTIFY state_changed),
+    /// address of the phone on the network, empty when it has none
+    address: qt_property!(QString; NOTIFY state_changed),
+    state_changed: qt_signal!(),
+
+    /// the selected access point, or the connected one: `{key, label, value, description}`
+    details: qt_property!(QVariantList; NOTIFY details_changed),
+    detailsTitle: qt_property!(QString; NOTIFY details_changed),
+    /// something is selected
+    hasSelection: qt_property!(bool; NOTIFY details_changed),
+    details_changed: qt_signal!(),
+
+    /// why nothing can be read, empty when all is well
+    error: qt_property!(QString; NOTIFY error_changed),
+    error_changed: qt_signal!(),
+
+    /// ends of the strength scale, dBm
+    strengthMin: qt_property!(f64; CONST),
+    strengthMax: qt_property!(f64; CONST),
+    /// number of colors of the quality scale
+    buckets: qt_property!(i32; CONST),
+    /// place of the start of the arcs, and radius of the empty centre of the state chart
+    arcStart: qt_property!(f64; CONST),
+    centre: qt_property!(f64; CONST),
+    /// radii separating the rings of the state chart, from the centre
+    ringEdges: qt_property!(QVariantList; CONST),
+
+    start: qt_method!(fn(&mut self)),
+    setChartType: qt_method!(fn(&mut self, chart: QString)),
+    setViewSize: qt_method!(fn(&mut self, length: f64, breadth: f64)),
+    pan: qt_method!(fn(&mut self, fraction: f64)),
+    zoom: qt_method!(fn(&mut self, factor: f64, anchor: f64)),
+    follow: qt_method!(fn(&mut self)),
+    selectLineAt: qt_method!(fn(&mut self, time: f64, strength: f64)),
+    selectArcAt: qt_method!(fn(&mut self, x: f64, y: f64)),
+    selectTrack: qt_method!(fn(&mut self, track: i32)),
+    clearSelection: qt_method!(fn(&mut self)),
+    setShown: qt_method!(fn(&mut self, shown: bool)),
+
+    history: History,
+    view: View,
+    shown: bool,
+    recorder: Option<Recorder>,
+    /// what was last drawn, for the hit tests
+    drawn_lines: Vec<timeline::Line>,
+    drawn_arcs: Vec<state::Arc>,
+}
+
+impl Default for MastModel {
+    fn default() -> Self {
+        MastModel {
+            base: Default::default(),
+            chartType: QString::from("timeline"),
+            view_changed: Default::default(),
+            lines: Default::default(),
+            dots: Default::default(),
+            tags: Default::default(),
+            addressTags: Default::default(),
+            timeTicks: Default::default(),
+            following: true,
+            timeline_changed: Default::default(),
+            arcs: Default::default(),
+            arcTags: Default::default(),
+            connectedId: Default::default(),
+            connectedType: Default::default(),
+            connectedStrength: Default::default(),
+            connectedQuality: Default::default(),
+            network: Default::default(),
+            address: Default::default(),
+            state_changed: Default::default(),
+            details: Default::default(),
+            detailsTitle: Default::default(),
+            hasSelection: false,
+            details_changed: Default::default(),
+            error: Default::default(),
+            error_changed: Default::default(),
+            strengthMin: STRENGTH_MIN,
+            strengthMax: STRENGTH_MAX,
+            buckets: chart::BUCKETS as i32,
+            arcStart: state::START,
+            centre: state::CENTRE,
+            ringEdges: (0..=state::RINGS)
+                .map(|ring| QVariant::from(if ring == 0 { state::CENTRE } else { state::ring_radii(ring - 1).1 }))
+                .collect(),
+            start: Default::default(),
+            setChartType: Default::default(),
+            setViewSize: Default::default(),
+            pan: Default::default(),
+            zoom: Default::default(),
+            follow: Default::default(),
+            selectLineAt: Default::default(),
+            selectArcAt: Default::default(),
+            selectTrack: Default::default(),
+            clearSelection: Default::default(),
+            setShown: Default::default(),
+            history: History::default(),
+            view: View::default(),
+            shown: true,
+            recorder: None,
+            drawn_lines: Vec::new(),
+            drawn_arcs: Vec::new(),
+        }
+    }
+}
+
+impl MastModel {
+    /// a new reading of the source, or why there is none
+    pub fn receive(&mut self, result: Result<Snapshot, String>) {
+        let error = match result {
+            Ok(snapshot) => {
+                self.history.push(snapshot);
+                self.publish();
+                String::new()
+            }
+            Err(error) => error,
+        };
+        if self.error.to_string() != error {
+            self.error = QString::from(error.as_str());
+            self.error_changed();
+        }
+    }
+
+    /// oldest and newest recorded times
+    fn bounds(&self) -> (f64, f64) {
+        let latest = self.history.latest().unwrap_or_else(recorder::now);
+        (self.history.earliest().unwrap_or(latest), latest)
+    }
+
+    fn publish(&mut self) {
+        self.publish_timeline();
+        self.publish_state();
+        self.publish_details();
+    }
+
+    fn publish_timeline(&mut self) {
+        let (_, latest) = self.bounds();
+        let (start, end) = self.view.window(latest);
+        let selected = self.view.selected.and_then(|key| self.history.track(key));
+        let timeline = timeline::layout(&self.history, start, end, self.view.length as usize);
+
+        self.lines = timeline
+            .lines
+            .iter()
+            .map(|line| {
+                let mut map = QVariantMap::default();
+                insert(&mut map, "track", line.track as i32);
+                insert(&mut map, "connected", line.connected);
+                insert(&mut map, "bucket", line.bucket);
+                insert(&mut map, "selected", Some(line.track) == selected);
+                let points: QVariantList =
+                    line.points.iter().flat_map(|(time, strength)| [QVariant::from(*time), QVariant::from(*strength)]).collect();
+                insert(&mut map, "points", points);
+                QVariant::from(map)
+            })
+            .collect();
+        self.dots = timeline
+            .dots
+            .iter()
+            .map(|dot| {
+                let mut map = QVariantMap::default();
+                insert(&mut map, "time", dot.time);
+                insert(&mut map, "strength", dot.strength);
+                insert(&mut map, "bucket", dot.bucket);
+                insert(&mut map, "selected", Some(dot.track) == selected);
+                QVariant::from(map)
+            })
+            .collect();
+        let tag = |tag: &timeline::Tag| {
+            let mut map = QVariantMap::default();
+            insert(&mut map, "track", tag.track as i32);
+            insert(&mut map, "time", tag.time);
+            insert(&mut map, "strength", tag.strength);
+            text(&mut map, "text", &tag.text);
+            insert(&mut map, "end", tag.end);
+            insert(&mut map, "selected", Some(tag.track) == selected);
+            QVariant::from(map)
+        };
+        self.tags = timeline.tags.iter().map(tag).collect();
+        self.addressTags = timeline.addresses.iter().map(tag).collect();
+
+        // the widest step giving at least 3 marks
+        let step = TICKS.iter().copied().rev().find(|step| (end - start) / step >= 3.0).unwrap_or(TICKS[0]);
+        let mut ticks = QVariantList::default();
+        let mut time = (start / step).ceil() * step;
+        while time <= end {
+            let mut map = QVariantMap::default();
+            insert(&mut map, "position", (time - start) / (end - start));
+            insert(&mut map, "time", time * 1000.0);
+            insert(&mut map, "seconds", step < 60.0);
+            ticks.push(QVariant::from(map));
+            time += step;
+        }
+        self.timeTicks = ticks;
+        self.following = self.view.following();
+        self.drawn_lines = timeline.lines;
+        self.timeline_changed();
+    }
+
+    fn publish_state(&mut self) {
+        let selected = self.view.selected.and_then(|key| self.history.track(key));
+        let arcs = state::layout(&self.history);
+        self.arcs = arcs
+            .iter()
+            .map(|arc| {
+                let mut map = QVariantMap::default();
+                insert(&mut map, "ring", arc.ring as i32);
+                insert(&mut map, "inner", arc.inner);
+                insert(&mut map, "outer", arc.outer);
+                insert(&mut map, "sweep", arc.sweep);
+                insert(&mut map, "bucket", chart::bucket(arc.quality));
+                insert(&mut map, "connected", arc.connected);
+                insert(&mut map, "selected", Some(arc.track) == selected);
+                text(&mut map, "text", &arc.text);
+                QVariant::from(map)
+            })
+            .collect();
+        self.arcTags = state::tags(&arcs, TAG_GAP)
+            .iter()
+            .map(|tag| {
+                let mut map = QVariantMap::default();
+                insert(&mut map, "track", arcs[tag.arc].track as i32);
+                insert(&mut map, "turn", tag.turn);
+                insert(&mut map, "tipTurn", tag.tip_turn);
+                insert(&mut map, "tipRadius", tag.tip_radius);
+                text(&mut map, "text", &arcs[tag.arc].text);
+                insert(&mut map, "selected", Some(arcs[tag.arc].track) == selected);
+                QVariant::from(map)
+            })
+            .collect();
+        let connected = self.history.connected().map(|index| &self.history.tracks[index]);
+        self.connectedId = QString::from(connected.map_or("", |track| track.id()));
+        self.connectedType = QString::from(connected.map_or("", |track| track.key.tech.name()));
+        let strength = connected.and_then(|track| track.last.strength).map(|strength| format!("{strength:.0} dBm"));
+        self.connectedStrength = QString::from(strength.as_deref().unwrap_or(""));
+        // the value the color comes from
+        let quality = connected.and_then(|track| {
+            let value = |key: &str| track.last.values.iter().find(|(name, _)| name == key).map(|(_, text)| text.clone());
+            value("rsrq").or_else(|| value("ssRsrq")).or_else(|| value("bitErrorRate").map(|rate| format!("BER {rate}")))
+        });
+        self.connectedQuality = QString::from(quality.as_deref().unwrap_or(""));
+        self.address = QString::from(self.history.address.as_deref().unwrap_or(""));
+        self.network = QString::from(self.history.network.as_deref().unwrap_or(""));
+        self.drawn_arcs = arcs;
+        self.state_changed();
+    }
+
+    fn publish_details(&mut self) {
+        // a selected access point that is not recorded anymore is not selected anymore
+        if self.view.selected.map_or(false, |key| self.history.track(key).is_none()) {
+            self.view.selected = None;
+        }
+        let selected = self.view.selected.and_then(|key| self.history.track(key));
+        let shown = selected.or_else(|| self.history.connected()).map(|index| &self.history.tracks[index]);
+        let mut rows = QVariantList::default();
+        let mut title = String::new();
+        if let Some(track) = shown {
+            title = track.id().to_owned();
+            let mut row = |key: &str, label: &str, value: &str, description: &str| {
+                let mut map = QVariantMap::default();
+                text(&mut map, "key", key);
+                text(&mut map, "label", label);
+                text(&mut map, "value", value);
+                text(&mut map, "description", description);
+                rows.push(QVariant::from(map));
+            };
+            if !self.history.current(track) {
+                let ago = (self.history.latest().unwrap_or(track.last_time) - track.last_time).round();
+                row(
+                    "seen",
+                    "Last seen",
+                    &format!("{} min {} s ago", (ago / 60.0).floor(), ago % 60.0),
+                    "This cell is not received anymore. The values below are the last ones it had.",
+                );
+            }
+            for (key, value) in &track.last.values {
+                let (label, description) = cell::describe(key);
+                row(key, if label.is_empty() { key } else { label }, value, description);
+            }
+        }
+        self.details = rows;
+        self.detailsTitle = QString::from(title.as_str());
+        self.hasSelection = selected.is_some();
+        self.details_changed();
+    }
+
+    fn select(&mut self, track: Option<usize>) {
+        let key = track.and_then(|index| self.history.tracks.get(index)).map(|track| track.key);
+        if key != self.view.selected {
+            self.view.selected = key;
+            self.publish();
+        }
+    }
+
+    fn interval(&self) -> Duration {
+        if self.shown {
+            SHOWN
+        } else {
+            HIDDEN
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+impl MastModel {
+    /// start recording. to be called once, from QML
+    fn start(&mut self) {
+        if self.recorder.is_some() {
+            return;
+        }
+        let fake = std::env::var_os("MAST_FAKE").is_some();
+        if fake {
+            // half an hour of made up past, to have something to look at
+            let now = recorder::now();
+            for step in (1..=360).rev() {
+                let snapshot = FakeSource.poll(now - step as f64 * 5.0).expect("the fake source always answers");
+                self.history.push(snapshot);
+            }
+            self.publish();
+        }
+        let this = QPointer::from(&*self);
+        let deliver = qmetaobject::queued_callback(move |result: Result<Snapshot, String>| {
+            if let Some(this) = this.as_pinned() {
+                this.borrow_mut().receive(result);
+            }
+        });
+        self.recorder = Some(Recorder::start(
+            move || -> Result<Box<dyn Source>, String> {
+                if fake {
+                    Ok(Box::new(FakeSource))
+                } else {
+                    Ok(Box::new(OfonoSource::new()?))
+                }
+            },
+            self.interval(),
+            deliver,
+        ));
+    }
+
+    fn setChartType(&mut self, chart: QString) {
+        let chart = if chart.to_string() == "state" { Chart::State } else { Chart::Timeline };
+        if chart != self.view.chart {
+            self.view.chart = chart;
+            self.chartType = QString::from(if chart == Chart::State { "state" } else { "timeline" });
+            self.view_changed();
+        }
+    }
+
+    /// pixels of the timeline along time and along strength
+    fn setViewSize(&mut self, length: f64, breadth: f64) {
+        if length > 0.0 && breadth > 0.0 && (length != self.view.length || breadth != self.view.breadth) {
+            self.view.length = length;
+            self.view.breadth = breadth;
+            self.publish_timeline();
+        }
+    }
+
+    /// move the time window by a fraction of its length, positive towards the past
+    fn pan(&mut self, fraction: f64) {
+        let (earliest, latest) = self.bounds();
+        self.view.pan(fraction, earliest, latest);
+        self.publish_timeline();
+    }
+
+    /// multiply the length of the time window, the fraction `anchor` of it staying in place
+    fn zoom(&mut self, factor: f64, anchor: f64) {
+        let (earliest, latest) = self.bounds();
+        self.view.zoom(factor, anchor, earliest, latest);
+        self.publish_timeline();
+    }
+
+    fn follow(&mut self) {
+        self.view.end = None;
+        self.publish_timeline();
+    }
+
+    /// select the line passing at these fractions of the time window and of the strength scale
+    fn selectLineAt(&mut self, time: f64, strength: f64) {
+        let track = timeline::hit(&self.drawn_lines, time, strength, self.view.length, self.view.breadth, REACH);
+        self.select(track);
+    }
+
+    /// select the arc at this place, in units of the chart radius from its centre
+    fn selectArcAt(&mut self, x: f64, y: f64) {
+        let track = state::hit(&self.drawn_arcs, x, y).map(|index| self.drawn_arcs[index].track);
+        self.select(track);
+    }
+
+    /// select an access point by its number in the lines and identifiers
+    fn selectTrack(&mut self, track: i32) {
+        self.select(usize::try_from(track).ok());
+    }
+
+    fn clearSelection(&mut self) {
+        self.select(None);
+    }
+
+    /// whether the app or its cover is on screen: readings are further apart when it is not
+    fn setShown(&mut self, shown: bool) {
+        self.shown = shown;
+        if let Some(recorder) = &self.recorder {
+            recorder.set_interval(self.interval());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::history::tests::{cell, snapshot};
+
+    fn model() -> MastModel {
+        let mut model = MastModel::default();
+        model.setViewSize(1000.0, 500.0);
+        for step in 0..=20 {
+            let mut now = snapshot(step as f64 * 5.0, vec![cell(1, true, -92.0), cell(2, false, -130.0)]);
+            now.address = Some("10.0.0.1".to_owned());
+            now.network = Some("Operator".to_owned());
+            model.receive(Ok(now));
+        }
+        model
+    }
+
+    fn field(row: &QVariant, key: &str) -> String {
+        let map = row.to_qvariantmap();
+        let found = (&map).into_iter().find(|(name, _)| name.to_string() == key).map(|(_, value)| value.to_qbytearray().to_string());
+        found.unwrap_or_default()
+    }
+
+    #[test]
+    fn a_reading_fills_the_charts() {
+        let model = model();
+        assert_eq!(model.lines.len(), 2);
+        assert_eq!(model.tags.len(), 4);
+        assert_eq!(model.addressTags.len(), 1);
+        assert_eq!(model.arcs.len(), 2);
+        assert_eq!(model.arcTags.len(), 2);
+        assert_eq!(model.connectedId.to_string(), "cell1");
+        assert_eq!(model.connectedType.to_string(), "4G");
+        assert_eq!(model.connectedStrength.to_string(), "-92 dBm");
+        assert_eq!(model.connectedQuality.to_string(), "");
+        assert_eq!(model.network.to_string(), "Operator");
+        assert_eq!(model.address.to_string(), "10.0.0.1");
+        assert_eq!(model.dots.len(), 2);
+        assert!(model.following);
+        assert!(model.timeTicks.len() >= 3);
+        assert_eq!(model.error.to_string(), "");
+    }
+
+    #[test]
+    fn details_are_those_of_the_connected_cell_by_default() {
+        let model = model();
+        assert_eq!(model.detailsTitle.to_string(), "cell1");
+        assert!(!model.hasSelection);
+    }
+
+    #[test]
+    fn a_tap_on_a_line_selects_it() {
+        let mut model = model();
+        // the second cell is at the bottom of the scale
+        model.selectLineAt(0.9, (-130.0 - STRENGTH_MIN) / (STRENGTH_MAX - STRENGTH_MIN));
+        assert!(model.hasSelection);
+        assert_eq!(model.detailsTitle.to_string(), "PCI 2");
+        let selected: Vec<String> = (&model.lines).into_iter().map(|line| field(line, "selected")).collect();
+        assert_eq!(selected, ["false", "true"]);
+        // a tap away from every line
+        model.selectLineAt(0.5, 0.99);
+        assert!(!model.hasSelection);
+        assert_eq!(model.detailsTitle.to_string(), "cell1");
+    }
+
+    #[test]
+    fn an_identifier_selects_its_cell() {
+        let mut model = model();
+        let track = field(&(&model.tags).into_iter().last().unwrap().clone(), "track");
+        assert_eq!(track, "1");
+        model.selectTrack(1);
+        assert_eq!(model.detailsTitle.to_string(), "PCI 2");
+        model.selectTrack(-1);
+        assert!(!model.hasSelection);
+        model.selectTrack(99);
+        assert!(!model.hasSelection);
+    }
+
+    #[test]
+    fn a_tap_on_an_arc_selects_it() {
+        let mut model = model();
+        let radius = (state::ring_radii(2).0 + state::ring_radii(2).1) / 2.0;
+        // just after the start of the arcs, where the shortest one still is
+        let angle = (state::START + 0.02) * std::f64::consts::TAU;
+        model.selectArcAt(radius * angle.sin(), -radius * angle.cos());
+        assert_eq!(model.detailsTitle.to_string(), "PCI 2");
+        model.clearSelection();
+        assert!(!model.hasSelection);
+    }
+
+    #[test]
+    fn a_cell_that_left_keeps_its_last_values() {
+        let mut model = model();
+        model.selectLineAt(0.9, (-130.0 - STRENGTH_MIN) / (STRENGTH_MAX - STRENGTH_MIN));
+        model.receive(Ok(snapshot(105.0, vec![cell(1, true, -92.0)])));
+        assert_eq!(model.detailsTitle.to_string(), "PCI 2");
+        assert_eq!(field(&(&model.details).into_iter().next().unwrap().clone(), "key"), "seen");
+        assert_eq!(model.arcs.len(), 1);
+    }
+
+    #[test]
+    fn panning_stops_following_and_follow_resumes() {
+        let mut model = model();
+        model.zoom(0.1, 0.5);
+        model.pan(0.5);
+        assert!(!model.following);
+        model.follow();
+        assert!(model.following);
+    }
+
+    #[test]
+    fn an_error_is_shown_until_a_reading_comes() {
+        let mut model = model();
+        model.receive(Err("oFono does not answer".to_owned()));
+        assert_eq!(model.error.to_string(), "oFono does not answer");
+        assert_eq!(model.lines.len(), 2);
+        model.receive(Ok(snapshot(110.0, vec![cell(1, true, -92.0)])));
+        assert_eq!(model.error.to_string(), "");
+    }
+
+    #[test]
+    fn the_quality_of_the_connected_cell_is_the_value_of_the_modem() {
+        let mut model = MastModel::default();
+        let mut lte = cell(1, true, -92.0);
+        lte.values = vec![("rsrp".to_owned(), "-92 dBm".to_owned()), ("rsrq".to_owned(), "-11 dB".to_owned())];
+        model.receive(Ok(snapshot(0.0, vec![lte])));
+        assert_eq!(model.connectedQuality.to_string(), "-11 dB");
+        let mut umts = cell(1, true, -92.0);
+        umts.values = vec![("bitErrorRate".to_owned(), "2".to_owned())];
+        model.receive(Ok(snapshot(5.0, vec![umts])));
+        assert_eq!(model.connectedQuality.to_string(), "BER 2");
+        model.receive(Ok(snapshot(10.0, vec![cell(2, false, -100.0)])));
+        assert_eq!(model.connectedQuality.to_string(), "");
+        assert_eq!(model.connectedStrength.to_string(), "");
+    }
+
+    #[test]
+    fn the_chart_type_changes() {
+        let mut model = model();
+        model.setChartType(QString::from("state"));
+        assert_eq!(model.chartType.to_string(), "state");
+        model.setChartType(QString::from("timeline"));
+        assert_eq!(model.chartType.to_string(), "timeline");
+    }
+}

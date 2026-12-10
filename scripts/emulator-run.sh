@@ -1,6 +1,7 @@
 #!/bin/bash
 # build the rpm, install it in the SDK emulator, start the app and take a screenshot
 #   scripts/emulator-run.sh [--no-build] [screenshot.png]
+# the app is started with MAST_FAKE=1: the emulator has no modem, cells are made up
 # only ever talks to the emulator (ssh on 127.0.0.1:2223), never to a real device
 set -e
 cd "$(dirname "$0")/.."
@@ -17,6 +18,8 @@ SHOT=${1:-target/screenshot.png}
 RPM=$(ls -t RPMS/mast-*.rpm | head -1)
 scp -P 2223 $SSH_OPTIONS "$RPM" root@127.0.0.1:/tmp/mast.rpm
 ssh -p 2223 $SSH_OPTIONS root@127.0.0.1 'rpm -U --force /tmp/mast.rpm && rm /tmp/mast.rpm'
+# the launcher of the emulator starts it with made up cells too
+ssh -p 2223 $SSH_OPTIONS root@127.0.0.1 "sed -i 's|^Exec=.*|Exec=env MAST_FAKE=1 mast|' /usr/share/applications/mast.desktop"
 
 # the screenshot service only answers to the privileged group
 ssh -p 2223 $SSH_OPTIONS root@127.0.0.1 'id -Gn defaultuser | grep -qw privileged || usermod -a -G privileged defaultuser'
@@ -24,7 +27,7 @@ ssh -p 2223 $SSH_OPTIONS $HOST '
     export XDG_RUNTIME_DIR=/run/user/$(id -u) WAYLAND_DISPLAY=../../display/wayland-0
     export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/dbus/user_bus_socket
     pkill -x mast; rm -f shot.png
-    setsid mast > mast.log 2>&1 < /dev/null &
+    MAST_FAKE=1 setsid mast > mast.log 2>&1 < /dev/null &
     sleep 6
     sg privileged -c "dbus-send --session --print-reply --dest=org.nemomobile.lipstick /org/nemomobile/lipstick/screenshot org.nemomobile.lipstick.saveScreenshot string:$HOME/shot.png" > /dev/null
     sleep 1

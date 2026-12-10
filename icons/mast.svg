@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- launcher icon, written by scripts/make-icons.py with the png files of each size: on the
+     fully rounded base shape of the Sailfish app icon guide, greyscale -->
+<svg xmlns="http://www.w3.org/2000/svg" width="86" height="86" viewBox="0 0 86 86">
+  <defs>
+    <linearGradient id="background" gradientUnits="userSpaceOnUse" x1="8" y1="78" x2="78" y2="8">
+      <stop offset="0" stop-color="#242424"/>
+      <stop offset="1" stop-color="#707070"/>
+    </linearGradient>
+  </defs>
+  <circle fill="url(#background)" cx="43" cy="43" r="42.7"/>
+  <!-- a mast, its antenna and the waves around it -->
+  <g fill="none" stroke="#ffffff" stroke-linecap="round" stroke-linejoin="round">
+    <path stroke-width="5" d="M31 70 L43 36 L55 70"/>
+    <path stroke-width="4" d="M36.4 55 L49.6 55"/>
+    <path stroke-width="4.6" stroke-opacity="1" d="M53.79 20.08 A14 14 0 0 1 53.79 37.92"/>
+    <path stroke-width="4.6" stroke-opacity="1" d="M32.21 37.92 A14 14 0 0 1 32.21 20.08"/>
+    <path stroke-width="4.6" stroke-opacity="0.6" d="M61.11 14.02 A23.5 23.5 0 0 1 61.11 43.98"/>
+    <path stroke-width="4.6" stroke-opacity="0.6" d="M24.89 43.98 A23.5 23.5 0 0 1 24.89 14.02"/>
+  </g>
+  <circle fill="#ffffff" cx="43" cy="29" r="5"/>
+</svg>
