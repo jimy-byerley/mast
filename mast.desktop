@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Mast
+Icon=mast
+Exec=mast
+X-Nemo-Application-Type=no-invoker
+
+[X-Sailjail]
+Sandboxing=Disabled
