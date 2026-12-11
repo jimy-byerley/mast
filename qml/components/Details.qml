@@ -96,6 +96,43 @@ SilicaFlickable {
             }
         }
 
+        // time to reach the internet through the network
+        BackgroundItem {
+            width: parent.width
+            height: Theme.itemSizeExtraSmall * 0.75
+            visible: root.model ? root.model.latency !== "" : false
+            onClicked: root.described("Latency", "Time for a packet to go to the internet and come back through this network: "
+                                      + "the time a connection to a public DNS server (8.8.8.8) takes to open, measured every 30 seconds at most. "
+                                      + "Under 50 ms is good, above 150 ms calls and games suffer. "
+                                      + "It only shows for the network the internet is reached through.")
+
+            Label {
+                id: latencyName
+                anchors {
+                    left: parent.left
+                    leftMargin: Theme.horizontalPageMargin
+                    verticalCenter: parent.verticalCenter
+                }
+                text: "Latency"
+                color: Theme.secondaryHighlightColor
+                font.pixelSize: Theme.fontSizeSmall
+            }
+            Label {
+                objectName: "latency"
+                anchors {
+                    left: latencyName.right
+                    leftMargin: Theme.paddingMedium
+                    right: parent.right
+                    rightMargin: Theme.horizontalPageMargin
+                    verticalCenter: parent.verticalCenter
+                }
+                horizontalAlignment: Text.AlignRight
+                text: root.model ? root.model.latency : ""
+                color: Theme.highlightColor
+                font.pixelSize: Theme.fontSizeSmall
+            }
+        }
+
         Repeater {
             model: root.rows
 

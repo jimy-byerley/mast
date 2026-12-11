@@ -12,6 +12,7 @@ TestCase {
         property var arcTags: []
         property var ringEdges: [0.24, 0.43, 0.62, 0.81, 1]
         property real arcStart: 0.5
+        property var ringNames: ["2G", "3G", "4G", "5G"]
         property real centre: 0.24
         property int buckets: 8
         property real strengthMin: -140

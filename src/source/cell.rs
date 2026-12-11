@@ -7,6 +7,7 @@ use dbus::arg::{prop_cast, PropMap, RefArg};
 use dbus::blocking::Connection;
 use dbus::Path;
 
+use super::latency::Latency;
 use super::{ApKey, Reading, Snapshot, Source, Tech};
 
 const SERVICE: &str = "org.ofono";
@@ -59,7 +60,8 @@ pub fn reading(kind: &str, registered: bool, props: &BTreeMap<String, i64>) -> O
                 get(ratio).map(|ratio| ((negative(ratio) + 20.0) / 17.0).clamp(0.0, 1.0)),
             )
         }
-        Tech::Gsm | Tech::Umts => (
+        // (the others are not cells)
+        _ => (
             // 0 to 31 in steps of 2 dB from -113 dBm, 99 when unknown
             get("signalStrength").filter(|level| (0..=31).contains(level)).map(|level| -113.0 + 2.0 * level as f64),
             // 0 (best) to 7, 99 when unknown
@@ -71,7 +73,7 @@ pub fn reading(kind: &str, registered: bool, props: &BTreeMap<String, i64>) -> O
         Tech::Lte => get("ci").map(|ci| format!("{}-{}", ci >> 8, ci & 0xff)),
         Tech::Nr => get("nci").map(|nci| nci.to_string()),
         Tech::Umts => get("cid").map(|cid| (cid & 0xffff).to_string()),
-        Tech::Gsm => get("cid").map(|cid| cid.to_string()),
+        _ => get("cid").map(|cid| cid.to_string()),
     };
     let label = match code {
         Some(code) => format!("{code_name} {code}"),
@@ -160,12 +162,13 @@ pub fn describe(key: &str) -> (&'static str, &'static str) {
 /// client that asked for them stays connected
 pub struct OfonoSource {
     bus: Connection,
+    latency: Latency,
 }
 
 impl OfonoSource {
     pub fn new() -> Result<Self, String> {
         let bus = Connection::new_system().map_err(|error| format!("no system bus: {error}"))?;
-        Ok(OfonoSource { bus })
+        Ok(OfonoSource { bus, latency: Latency::default() })
     }
 
     fn cells(&self, modem: &Path, readings: &mut Vec<Reading>) {
@@ -218,7 +221,7 @@ impl OfonoSource {
 }
 
 /// text under `key` in a dictionary whose type is only known when it is read
-fn entry(dict: &dyn RefArg, key: &str) -> Option<String> {
+pub(super) fn entry(dict: &dyn RefArg, key: &str) -> Option<String> {
     let mut items = dict.as_iter()?;
     while let Some(name) = items.next() {
         let value = items.next()?;
@@ -230,7 +233,7 @@ fn entry(dict: &dyn RefArg, key: &str) -> Option<String> {
 }
 
 impl Source for OfonoSource {
-    fn poll(&mut self, time: f64) -> Result<Snapshot, String> {
+    fn poll(&mut self, time: f64, _thorough: bool) -> Result<Snapshot, String> {
         let proxy = self.bus.with_proxy(SERVICE, "/", TIMEOUT);
         let (modems,): (Vec<(Path, PropMap)>,) = proxy
             .method_call("org.ofono.Manager", "GetModems", ())
@@ -252,6 +255,7 @@ impl Source for OfonoSource {
                 snapshot.address = self.address(modem);
             }
         }
+        snapshot.latency = self.latency.get(snapshot.address.as_deref(), time);
         Ok(snapshot)
     }
 }

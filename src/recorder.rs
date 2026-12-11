@@ -16,6 +16,10 @@ pub fn now() -> f64 {
 pub struct Recorder {
     stop: Arc<AtomicBool>,
     interval: Arc<AtomicU64>,
+    /// asked to read without waiting for the interval
+    hurry: Arc<AtomicBool>,
+    /// every reading may do what costs power, not only those asked for
+    thorough: Arc<AtomicBool>,
 }
 
 impl Recorder {
@@ -30,7 +34,9 @@ impl Recorder {
     ) -> Recorder {
         let stop = Arc::new(AtomicBool::new(false));
         let period = Arc::new(AtomicU64::new(interval.as_millis() as u64));
-        let recorder = Recorder { stop: stop.clone(), interval: period.clone() };
+        let hurry = Arc::new(AtomicBool::new(false));
+        let thorough = Arc::new(AtomicBool::new(false));
+        let recorder = Recorder { stop: stop.clone(), interval: period.clone(), hurry: hurry.clone(), thorough: thorough.clone() };
         thread::Builder::new()
             .name("mast-recorder".to_owned())
             .spawn(move || {
@@ -38,19 +44,37 @@ impl Recorder {
                     Ok(source) => source,
                     Err(error) => return deliver(Err(error)),
                 };
+                // the reading to come was asked for
+                let mut asked = false;
                 while !stop.load(Ordering::Relaxed) {
                     let started = Instant::now();
-                    deliver(source.poll(now()));
-                    // short naps, to notice soon a stop or a shorter interval
+                    let result = source.poll(now(), asked || thorough.load(Ordering::Relaxed));
+                    // asked for while reading: this reading answers it
+                    hurry.store(false, Ordering::Relaxed);
+                    deliver(result);
+                    // short naps, to notice soon a stop, a shorter interval or a reading asked for now
+                    asked = false;
                     while !stop.load(Ordering::Relaxed)
+                        && !asked
                         && started.elapsed() < Duration::from_millis(period.load(Ordering::Relaxed))
                     {
                         thread::sleep(Duration::from_millis(50));
+                        asked = hurry.swap(false, Ordering::Relaxed);
                     }
                 }
             })
             .expect("a thread can be started");
         recorder
+    }
+
+    /// whether the readings of the interval are thorough. those asked with `refresh` always are
+    pub fn set_thorough(&self, thorough: bool) {
+        self.thorough.store(thorough, Ordering::Relaxed);
+    }
+
+    /// read now, thoroughly. a reading already going on is not followed by another
+    pub fn refresh(&self) {
+        self.hurry.store(true, Ordering::Relaxed);
     }
 
     pub fn set_interval(&self, interval: Duration) {
@@ -72,9 +96,9 @@ mod tests {
     struct Counter(u32);
 
     impl Source for Counter {
-        fn poll(&mut self, time: f64) -> Result<Snapshot, String> {
+        fn poll(&mut self, time: f64, thorough: bool) -> Result<Snapshot, String> {
             self.0 += 1;
-            Ok(Snapshot { time, network: Some(self.0.to_string()), ..Snapshot::default() })
+            Ok(Snapshot { time, network: Some(self.0.to_string()), address: Some(thorough.to_string()), ..Snapshot::default() })
         }
     }
 
@@ -89,6 +113,7 @@ mod tests {
             move |result| drop(sender.send(result)),
         );
         let first = receiver.recv_timeout(WAIT).unwrap().unwrap();
+        assert_eq!(first.address.as_deref(), Some("false"));
         let second = receiver.recv_timeout(WAIT).unwrap().unwrap();
         assert_eq!(first.network.as_deref(), Some("1"));
         assert_eq!(second.network.as_deref(), Some("2"));
@@ -109,6 +134,27 @@ mod tests {
         );
         assert_eq!(receiver.recv_timeout(WAIT).unwrap(), Err("no modem".to_owned()));
         assert!(matches!(receiver.recv_timeout(WAIT), Err(mpsc::RecvTimeoutError::Disconnected)));
+    }
+
+    #[test]
+    fn a_reading_can_be_asked_for_now() {
+        let (sender, receiver) = mpsc::channel();
+        let recorder = Recorder::start(
+            || Ok(Box::new(Counter(0)) as Box<dyn Source>),
+            Duration::from_secs(3600),
+            move |result| drop(sender.send(result)),
+        );
+        receiver.recv_timeout(WAIT).unwrap().unwrap();
+        recorder.refresh();
+        let asked = receiver.recv_timeout(WAIT).unwrap().unwrap();
+        assert_eq!(asked.network.as_deref(), Some("2"));
+        // only the reading asked for is thorough, unless all are
+        assert_eq!(asked.address.as_deref(), Some("true"));
+        recorder.set_interval(Duration::from_millis(10));
+        assert_eq!(receiver.recv_timeout(WAIT).unwrap().unwrap().address.as_deref(), Some("false"));
+        recorder.set_thorough(true);
+        receiver.recv_timeout(WAIT).unwrap().unwrap();
+        assert_eq!(receiver.recv_timeout(WAIT).unwrap().unwrap().address.as_deref(), Some("true"));
     }
 
     #[test]

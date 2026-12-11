@@ -2,15 +2,86 @@
 pub mod bluetooth;
 pub mod cell;
 pub mod fake;
+pub mod latency;
 pub mod wifi;
 
-/// generation of a cell network, also the ring of the state chart (inside to outside)
+/// what is monitored
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Network {
+    #[default]
+    Cell,
+    Wifi,
+}
+
+impl Network {
+    pub const ALL: [Network; 2] = [Network::Cell, Network::Wifi];
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    /// its name for QML
+    pub fn id(self) -> &'static str {
+        match self {
+            Network::Cell => "cell",
+            Network::Wifi => "wifi",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Network> {
+        Network::ALL.into_iter().find(|network| network.id() == id)
+    }
+
+    /// the rings of its state chart, from the centre
+    pub fn rings(self) -> &'static [Tech] {
+        match self {
+            Network::Cell => &[Tech::Gsm, Tech::Umts, Tech::Lte, Tech::Nr],
+            Network::Wifi => &[Tech::Wifi24, Tech::Wifi5, Tech::Wifi6],
+        }
+    }
+
+    /// ends of its strength scale, dBm
+    pub fn scale(self) -> (f64, f64) {
+        match self {
+            Network::Cell => (-140.0, -44.0),
+            Network::Wifi => (-100.0, -30.0),
+        }
+    }
+
+    /// time between two readings while the app or its cover shows, and while they do not, seconds
+    pub fn intervals(self) -> (u64, u64) {
+        match self {
+            Network::Cell => (5, 30),
+            // a reading is a scan: it costs power and disturbs the connection a little
+            Network::Wifi => (60, 300),
+        }
+    }
+
+    /// two snapshots further apart than this are not joined by a line, seconds
+    pub fn max_step(self) -> f64 {
+        match self {
+            Network::Cell => 90.0,
+            Network::Wifi => 400.0,
+        }
+    }
+
+    /// place of a strength on its scale, 0 to 1
+    pub fn strength_fraction(self, strength: f64) -> f64 {
+        let (min, max) = self.scale();
+        ((strength - min) / (max - min)).clamp(0.0, 1.0)
+    }
+}
+
+/// generation of a cell network or band of a wifi one: a ring of the state chart
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Tech {
     Gsm,
     Umts,
     Lte,
     Nr,
+    Wifi24,
+    Wifi5,
+    Wifi6,
 }
 
 impl Tech {
@@ -20,6 +91,9 @@ impl Tech {
             Tech::Umts => 1,
             Tech::Lte => 2,
             Tech::Nr => 3,
+            Tech::Wifi24 => 0,
+            Tech::Wifi5 => 1,
+            Tech::Wifi6 => 2,
         }
     }
 
@@ -29,6 +103,9 @@ impl Tech {
             Tech::Umts => "3G",
             Tech::Lte => "4G",
             Tech::Nr => "5G",
+            Tech::Wifi24 => "2.4 GHz",
+            Tech::Wifi5 => "5 GHz",
+            Tech::Wifi6 => "6 GHz",
         }
     }
 }
@@ -36,7 +113,8 @@ impl Tech {
 /// what tells an access point from another over time.
 ///
 /// for a cell: its technology, radio channel and code on that channel, the only things known
-/// of a cell the phone is not attached to
+/// of a cell the phone is not attached to.
+/// for a wifi access point: its band and its hardware address as `code`
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ApKey {
     pub tech: Tech,
@@ -72,18 +150,20 @@ pub struct Snapshot {
     pub address: Option<String>,
     /// name of the operator
     pub network: Option<String>,
+    /// time to reach the internet through this network, milliseconds
+    pub latency: Option<f64>,
 }
 
 pub trait Source {
-    /// what is seen now. `time` is put in the snapshot
-    fn poll(&mut self, time: f64) -> Result<Snapshot, String>;
+    /// what is seen now. `time` is put in the snapshot.
+    /// `thorough` allows what costs power: a wifi scan
+    fn poll(&mut self, time: f64, thorough: bool) -> Result<Snapshot, String>;
 }
 
-/// strength scale shared by the charts, dBm
-pub const STRENGTH_MIN: f64 = -140.0;
-pub const STRENGTH_MAX: f64 = -44.0;
-
-/// place of a strength on the fixed scale, 0 to 1
-pub fn strength_fraction(strength: f64) -> f64 {
-    ((strength - STRENGTH_MIN) / (STRENGTH_MAX - STRENGTH_MIN)).clamp(0.0, 1.0)
+/// name shown for a value of a reading, and what it means
+pub fn describe(network: Network, key: &str) -> (&'static str, &'static str) {
+    match network {
+        Network::Cell => cell::describe(key),
+        Network::Wifi => wifi::describe(key),
+    }
 }

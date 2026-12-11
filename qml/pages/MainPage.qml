@@ -9,6 +9,9 @@ Page {
     // the MastModel
     property var model
     readonly property bool timeline: model ? model.chartType === "timeline" : true
+    readonly property string network: model ? model.networkType : "cell"
+    // the legend of the charts is asked for with a button
+    property bool legendShown: false
     readonly property bool empty: model ? model.lines.length === 0 && model.arcs.length === 0 : true
 
     allowedOrientations: Orientation.All
@@ -19,21 +22,74 @@ Page {
         height: Theme.itemSizeSmall
         spacing: Theme.paddingMedium
 
-        // network types. only cells for now
+        // network types. all are recorded, one is shown. no bluetooth yet
         IconButton {
+            objectName: "cell"
             anchors.verticalCenter: parent.verticalCenter
             icon.source: "image://theme/icon-m-mobile-network"
-            highlighted: true
+            highlighted: down || page.network === "cell"
+            onClicked: page.model.setNetworkType("cell")
         }
         IconButton {
+            objectName: "wifi"
             anchors.verticalCenter: parent.verticalCenter
             icon.source: "image://theme/icon-m-wlan"
-            enabled: false
+            highlighted: down || page.network === "wifi"
+            onClicked: page.model.setNetworkType("wifi")
         }
         IconButton {
             anchors.verticalCenter: parent.verticalCenter
             icon.source: "image://theme/icon-m-bluetooth"
             enabled: false
+        }
+    }
+    // what the colors and widths of the chart mean
+    IconButton {
+        id: legendButton
+        objectName: "legend"
+        anchors {
+            right: scanButton.visible ? scanButton.left : chartButton.left
+            rightMargin: Theme.paddingMedium
+            verticalCenter: bar.verticalCenter
+        }
+        icon.source: "image://theme/icon-m-question"
+        highlighted: down || page.legendShown
+        onClicked: page.legendShown = !page.legendShown
+    }
+    // scan at every reading. off, wifi is only scanned when asked with the button beside:
+    // a scan costs power, and readings then only have what the system saw by itself
+    IconButton {
+        id: scanButton
+        objectName: "scan"
+        anchors {
+            right: refreshButton.left
+            rightMargin: Theme.paddingMedium
+            verticalCenter: bar.verticalCenter
+        }
+        visible: page.network === "wifi"
+        icon.source: "image://theme/icon-m-sync"
+        highlighted: down || (page.model ? page.model.scanning : false)
+        opacity: highlighted ? 1.0 : Theme.opacityLow
+        onClicked: page.model.setScanning(!page.model.scanning)
+    }
+    // scan now
+    IconButton {
+        id: refreshButton
+        objectName: "refresh"
+        anchors {
+            right: chartButton.left
+            rightMargin: Theme.paddingMedium
+            verticalCenter: bar.verticalCenter
+        }
+        visible: page.network === "wifi"
+        enabled: page.model ? !page.model.refreshing : false
+        icon.source: "image://theme/icon-m-refresh"
+        onClicked: page.model.refresh()
+
+        BusyIndicator {
+            anchors.centerIn: parent
+            size: BusyIndicatorSize.Medium
+            running: refreshButton.visible && !refreshButton.enabled
         }
     }
     // the other chart
@@ -75,7 +131,8 @@ Page {
         // where lines and arcs seldom go: the strong side of the timeline, and the lower right of
         // the state chart, which only arcs longer than three quarters of a turn reach
         Legend {
-            x: parent.width - width - Theme.paddingLarge
+            // (in landscape the identifiers of the newest ends are on the right: it goes in the middle)
+            x: page.timeline && page.isLandscape ? Math.round((parent.width - width) / 2) : parent.width - width - Theme.paddingLarge
             y: page.timeline
                // in portrait the identifiers of the oldest ends are along the top
                ? Theme.paddingLarge * (page.isLandscape ? 2 : 3)
@@ -84,7 +141,7 @@ Page {
                                                        stateChart.radius * 0.8))
             buckets: page.model ? page.model.buckets : 8
             arcs: !page.timeline
-            visible: !page.empty
+            visible: page.legendShown && !page.empty
         }
         Label {
             anchors.centerIn: parent
@@ -92,7 +149,7 @@ Page {
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
             visible: text !== ""
-            text: page.model && page.model.error !== "" ? page.model.error : (page.empty ? "No cell seen yet" : "")
+            text: page.model && page.model.error !== "" ? page.model.error : (page.empty ? (page.network === "wifi" ? "No access point seen yet" : "No cell seen yet") : "")
             color: Theme.secondaryHighlightColor
             font.pixelSize: Theme.fontSizeLarge
         }

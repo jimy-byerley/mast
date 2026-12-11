@@ -21,7 +21,7 @@ Item {
     readonly property real centreX: width / 2
     readonly property real centreY: height / 2
     readonly property real radius: showTags
-                                   ? Math.max(1, Math.min(width / 2 - fontSize * 8, height / 2 - fontSize * 3.6))
+                                   ? Math.max(1, Math.min(width / 2 - fontSize * 5, height / 2 - fontSize * 3))
                                    : Math.max(1, Math.min(width, height) / 2)
     onRadiusChanged: canvas.requestPaint()
     onShowTagsChanged: canvas.requestPaint()
@@ -101,7 +101,7 @@ Item {
             var count = chart.model.buckets
             var worst = chart.textColor
             var best = chart.accentColor
-            var names = ["2G", "3G", "4G", "5G"]
+            var names = chart.model.ringNames
             context.font = chart.fontSize + "px " + Theme.fontFamily
 
             // the rings, named beside the line the arcs start from: nothing moves there
@@ -194,11 +194,13 @@ Item {
                 context.fill()
                 // written away from the chart
                 var right = x >= chart.centreX
-                context.textAlign = right ? "left" : "right"
                 context.textBaseline = "middle"
-                context.fillText(tag.text, right ? x + Theme.paddingSmall : x - Theme.paddingSmall, y)
+                // kept inside the chart: the room on the sides is short for an identifier at mid height
                 var wide = context.measureText(tag.text).width + Theme.paddingSmall
-                boxes.push({ x: right ? x : x - wide, y: y - chart.fontSize / 2, width: wide, height: chart.fontSize, track: tag.track })
+                var left = Math.max(0, Math.min(chart.width - wide, right ? x : x - wide))
+                context.textAlign = "left"
+                context.fillText(tag.text, left + Theme.paddingSmall / 2, y)
+                boxes.push({ x: left, y: y - chart.fontSize / 2, width: wide, height: chart.fontSize, track: tag.track })
             }
             chart.labelBoxes = boxes
         }

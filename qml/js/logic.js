@@ -81,6 +81,21 @@ function avoid(placed, box, vertical, step, min, max) {
     return box
 }
 
+// the same as `avoid`, with more rows when the first one is full: the box is also tried moved
+// across by multiples of `rowStep`, up to `rows` rows
+function place(placed, box, vertical, step, min, max, rowStep, rows) {
+    for (var row = 0; row < rows; row++) {
+        var moved = avoid(placed, { x: box.x + (vertical ? row * rowStep : 0), y: box.y + (vertical ? 0 : row * rowStep),
+                                    width: box.width, height: box.height }, vertical, step, min, max)
+        var free = true
+        for (var i = 0; i < placed.length && free; i++)
+            free = !overlap(placed[i], moved)
+        if (free)
+            return moved
+    }
+    return box
+}
+
 // [hue, saturation, lightness] of a color, between 0 and 1. Qt 5.6 colors have no hue property
 function hsl(color) {
     var high = Math.max(color.r, color.g, color.b), low = Math.min(color.r, color.g, color.b)

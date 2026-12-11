@@ -9,13 +9,11 @@ use super::view::{Chart, View};
 use crate::chart::{self, state, timeline};
 use crate::history::History;
 use crate::recorder::{self, Recorder};
-use crate::source::cell::{self, OfonoSource};
-use crate::source::fake::FakeSource;
-use crate::source::{Snapshot, Source, STRENGTH_MAX, STRENGTH_MIN};
+use crate::source::cell::OfonoSource;
+use crate::source::fake::{FakeSource, FakeWifi};
+use crate::source::wifi::WifiSource;
+use crate::source::{self, ApKey, Network, Snapshot, Source};
 
-/// time between two readings while the app or its cover shows, and while they do not
-const SHOWN: Duration = Duration::from_secs(5);
-const HIDDEN: Duration = Duration::from_secs(30);
 /// how far from a line a tap still selects it, pixels
 const REACH: f64 = 40.0;
 /// smallest angle between two identifiers around the state chart, turns
@@ -31,6 +29,17 @@ fn text(map: &mut QVariantMap, key: &str, value: &str) {
     insert(map, key, QString::from(value));
 }
 
+fn ring_edges(kind: Network) -> QVariantList {
+    let rings = kind.rings().len();
+    (0..=rings)
+        .map(|ring| QVariant::from(if ring == 0 { state::CENTRE } else { state::ring_radii(ring - 1, rings).1 }))
+        .collect()
+}
+
+fn ring_names(kind: Network) -> QVariantList {
+    kind.rings().iter().map(|tech| QVariant::from(QString::from(tech.name()))).collect()
+}
+
 #[allow(non_snake_case)]
 #[derive(QObject)]
 pub struct MastModel {
@@ -38,6 +47,14 @@ pub struct MastModel {
 
     /// `timeline` or `state`
     chartType: qt_property!(QString; NOTIFY view_changed),
+    /// what the charts show: `cell` or `wifi`. everything is recorded whatever shows
+    networkType: qt_property!(QString; NOTIFY view_changed),
+    /// ends of its strength scale, dBm
+    strengthMin: qt_property!(f64; NOTIFY view_changed),
+    strengthMax: qt_property!(f64; NOTIFY view_changed),
+    /// radii separating the rings of its state chart, from the centre, and the names of the rings
+    ringEdges: qt_property!(QVariantList; NOTIFY view_changed),
+    ringNames: qt_property!(QVariantList; NOTIFY view_changed),
     view_changed: qt_signal!(),
 
     /// timeline: pieces of lines `{track, connected, bucket, selected, points: [time, strength, ...]}`
@@ -60,15 +77,18 @@ pub struct MastModel {
     arcTags: qt_property!(QVariantList; NOTIFY state_changed),
     /// identifier of the access point the phone is attached to
     connectedId: qt_property!(QString; NOTIFY state_changed),
-    /// its technology, eg. `4G`
+    /// its technology or band, eg. `4G`
     connectedType: qt_property!(QString; NOTIFY state_changed),
-    /// its strength and its quality as the modem gives it, eg. `-86 dBm` and `-11 dB`
+    /// its strength and the value its quality comes from, eg. `-86 dBm` and `-11 dB`
     connectedStrength: qt_property!(QString; NOTIFY state_changed),
     connectedQuality: qt_property!(QString; NOTIFY state_changed),
-    /// name of the operator
+    /// name of the operator, for cells
     network: qt_property!(QString; NOTIFY state_changed),
     /// address of the phone on the network, empty when it has none
     address: qt_property!(QString; NOTIFY state_changed),
+    /// time to reach the internet through the network, eg. `23 ms`. empty when the internet is
+    /// not reached through it
+    latency: qt_property!(QString; NOTIFY state_changed),
     state_changed: qt_signal!(),
 
     /// the selected access point, or the connected one: `{key, label, value, description}`
@@ -80,21 +100,23 @@ pub struct MastModel {
 
     /// why nothing can be read, empty when all is well
     error: qt_property!(QString; NOTIFY error_changed),
+    /// a reading was asked for with `refresh` and has not come yet
+    refreshing: qt_property!(bool; NOTIFY error_changed),
+    /// wifi is scanned at every reading, not only when asked with `refresh`
+    scanning: qt_property!(bool; NOTIFY error_changed),
     error_changed: qt_signal!(),
 
-    /// ends of the strength scale, dBm
-    strengthMin: qt_property!(f64; CONST),
-    strengthMax: qt_property!(f64; CONST),
     /// number of colors of the quality scale
     buckets: qt_property!(i32; CONST),
     /// place of the start of the arcs, and radius of the empty centre of the state chart
     arcStart: qt_property!(f64; CONST),
     centre: qt_property!(f64; CONST),
-    /// radii separating the rings of the state chart, from the centre
-    ringEdges: qt_property!(QVariantList; CONST),
 
     start: qt_method!(fn(&mut self)),
     setChartType: qt_method!(fn(&mut self, chart: QString)),
+    setNetworkType: qt_method!(fn(&mut self, network: QString)),
+    refresh: qt_method!(fn(&mut self)),
+    setScanning: qt_method!(fn(&mut self, scanning: bool)),
     setViewSize: qt_method!(fn(&mut self, length: f64, breadth: f64)),
     pan: qt_method!(fn(&mut self, fraction: f64)),
     zoom: qt_method!(fn(&mut self, factor: f64, anchor: f64)),
@@ -105,10 +127,16 @@ pub struct MastModel {
     clearSelection: qt_method!(fn(&mut self)),
     setShown: qt_method!(fn(&mut self, shown: bool)),
 
-    history: History,
+    /// one per network, in the order of `Network::ALL`
+    histories: [History; 2],
+    recorders: Vec<Recorder>,
+    errors: [String; 2],
+    asked: [bool; 2],
+    /// what is selected in each network. the one of the network shown is in `view`
+    selections: [Option<ApKey>; 2],
+    kind: Network,
     view: View,
     shown: bool,
-    recorder: Option<Recorder>,
     /// what was last drawn, for the hit tests
     drawn_lines: Vec<timeline::Line>,
     drawn_arcs: Vec<state::Arc>,
@@ -119,6 +147,11 @@ impl Default for MastModel {
         MastModel {
             base: Default::default(),
             chartType: QString::from("timeline"),
+            networkType: QString::from(Network::Cell.id()),
+            strengthMin: Network::Cell.scale().0,
+            strengthMax: Network::Cell.scale().1,
+            ringEdges: ring_edges(Network::Cell),
+            ringNames: ring_names(Network::Cell),
             view_changed: Default::default(),
             lines: Default::default(),
             dots: Default::default(),
@@ -135,23 +168,24 @@ impl Default for MastModel {
             connectedQuality: Default::default(),
             network: Default::default(),
             address: Default::default(),
+            latency: Default::default(),
             state_changed: Default::default(),
             details: Default::default(),
             detailsTitle: Default::default(),
             hasSelection: false,
             details_changed: Default::default(),
             error: Default::default(),
+            refreshing: false,
+            scanning: false,
             error_changed: Default::default(),
-            strengthMin: STRENGTH_MIN,
-            strengthMax: STRENGTH_MAX,
             buckets: chart::BUCKETS as i32,
             arcStart: state::START,
             centre: state::CENTRE,
-            ringEdges: (0..=state::RINGS)
-                .map(|ring| QVariant::from(if ring == 0 { state::CENTRE } else { state::ring_radii(ring - 1).1 }))
-                .collect(),
             start: Default::default(),
             setChartType: Default::default(),
+            setNetworkType: Default::default(),
+            refresh: Default::default(),
+            setScanning: Default::default(),
             setViewSize: Default::default(),
             pan: Default::default(),
             zoom: Default::default(),
@@ -161,10 +195,14 @@ impl Default for MastModel {
             selectTrack: Default::default(),
             clearSelection: Default::default(),
             setShown: Default::default(),
-            history: History::default(),
+            histories: Network::ALL.map(History::new),
+            recorders: Vec::new(),
+            errors: Default::default(),
+            asked: [false; 2],
+            selections: [None; 2],
+            kind: Network::Cell,
             view: View::default(),
             shown: true,
-            recorder: None,
             drawn_lines: Vec::new(),
             drawn_arcs: Vec::new(),
         }
@@ -172,26 +210,37 @@ impl Default for MastModel {
 }
 
 impl MastModel {
-    /// a new reading of the source, or why there is none
-    pub fn receive(&mut self, result: Result<Snapshot, String>) {
-        let error = match result {
+    /// a new reading of a network, or why there is none
+    pub fn receive(&mut self, kind: Network, result: Result<Snapshot, String>) {
+        self.asked[kind.index()] = false;
+        self.errors[kind.index()] = match result {
             Ok(snapshot) => {
-                self.history.push(snapshot);
-                self.publish();
+                self.histories[kind.index()].push(snapshot);
+                if kind == self.kind {
+                    self.publish();
+                }
                 String::new()
             }
             Err(error) => error,
         };
-        if self.error.to_string() != error {
+        self.publish_error();
+    }
+
+    fn publish_error(&mut self) {
+        let error = &self.errors[self.kind.index()];
+        let asked = self.asked[self.kind.index()];
+        if self.error.to_string() != *error || self.refreshing != asked {
             self.error = QString::from(error.as_str());
+            self.refreshing = asked;
             self.error_changed();
         }
     }
 
     /// oldest and newest recorded times
     fn bounds(&self) -> (f64, f64) {
-        let latest = self.history.latest().unwrap_or_else(recorder::now);
-        (self.history.earliest().unwrap_or(latest), latest)
+        let history = &self.histories[self.kind.index()];
+        let latest = history.latest().unwrap_or_else(recorder::now);
+        (history.earliest().unwrap_or(latest), latest)
     }
 
     fn publish(&mut self) {
@@ -201,10 +250,11 @@ impl MastModel {
     }
 
     fn publish_timeline(&mut self) {
+        let history = &self.histories[self.kind.index()];
         let (_, latest) = self.bounds();
         let (start, end) = self.view.window(latest);
-        let selected = self.view.selected.and_then(|key| self.history.track(key));
-        let timeline = timeline::layout(&self.history, start, end, self.view.length as usize);
+        let selected = self.view.selected.and_then(|key| history.track(key));
+        let timeline = timeline::layout(history, start, end, self.view.length as usize);
 
         self.lines = timeline
             .lines
@@ -265,8 +315,9 @@ impl MastModel {
     }
 
     fn publish_state(&mut self) {
-        let selected = self.view.selected.and_then(|key| self.history.track(key));
-        let arcs = state::layout(&self.history);
+        let history = &self.histories[self.kind.index()];
+        let selected = self.view.selected.and_then(|key| history.track(key));
+        let arcs = state::layout(history);
         self.arcs = arcs
             .iter()
             .map(|arc| {
@@ -295,7 +346,7 @@ impl MastModel {
                 QVariant::from(map)
             })
             .collect();
-        let connected = self.history.connected().map(|index| &self.history.tracks[index]);
+        let connected = history.connected().map(|index| &history.tracks[index]);
         self.connectedId = QString::from(connected.map_or("", |track| track.id()));
         self.connectedType = QString::from(connected.map_or("", |track| track.key.tech.name()));
         let strength = connected.and_then(|track| track.last.strength).map(|strength| format!("{strength:.0} dBm"));
@@ -303,22 +354,27 @@ impl MastModel {
         // the value the color comes from
         let quality = connected.and_then(|track| {
             let value = |key: &str| track.last.values.iter().find(|(name, _)| name == key).map(|(_, text)| text.clone());
-            value("rsrq").or_else(|| value("ssRsrq")).or_else(|| value("bitErrorRate").map(|rate| format!("BER {rate}")))
+            value("rsrq")
+                .or_else(|| value("ssRsrq"))
+                .or_else(|| value("bitErrorRate").map(|rate| format!("BER {rate}")))
+                .or_else(|| value("margin"))
         });
         self.connectedQuality = QString::from(quality.as_deref().unwrap_or(""));
-        self.address = QString::from(self.history.address.as_deref().unwrap_or(""));
-        self.network = QString::from(self.history.network.as_deref().unwrap_or(""));
+        self.address = QString::from(history.address.as_deref().unwrap_or(""));
+        self.latency = QString::from(history.latency.map(|latency| format!("{latency:.0} ms")).unwrap_or_default().as_str());
+        self.network = QString::from(history.network.as_deref().unwrap_or(""));
         self.drawn_arcs = arcs;
         self.state_changed();
     }
 
     fn publish_details(&mut self) {
+        let history = &self.histories[self.kind.index()];
         // a selected access point that is not recorded anymore is not selected anymore
-        if self.view.selected.map_or(false, |key| self.history.track(key).is_none()) {
+        if self.view.selected.map_or(false, |key| history.track(key).is_none()) {
             self.view.selected = None;
         }
-        let selected = self.view.selected.and_then(|key| self.history.track(key));
-        let shown = selected.or_else(|| self.history.connected()).map(|index| &self.history.tracks[index]);
+        let selected = self.view.selected.and_then(|key| history.track(key));
+        let shown = selected.or_else(|| history.connected()).map(|index| &history.tracks[index]);
         let mut rows = QVariantList::default();
         let mut title = String::new();
         if let Some(track) = shown {
@@ -331,17 +387,17 @@ impl MastModel {
                 text(&mut map, "description", description);
                 rows.push(QVariant::from(map));
             };
-            if !self.history.current(track) {
-                let ago = (self.history.latest().unwrap_or(track.last_time) - track.last_time).round();
+            if !history.current(track) {
+                let ago = (history.latest().unwrap_or(track.last_time) - track.last_time).round();
                 row(
                     "seen",
                     "Last seen",
                     &format!("{} min {} s ago", (ago / 60.0).floor(), ago % 60.0),
-                    "This cell is not received anymore. The values below are the last ones it had.",
+                    "It is not received anymore. The values below are the last ones it had.",
                 );
             }
             for (key, value) in &track.last.values {
-                let (label, description) = cell::describe(key);
+                let (label, description) = source::describe(self.kind, key);
                 row(key, if label.is_empty() { key } else { label }, value, description);
             }
         }
@@ -352,56 +408,96 @@ impl MastModel {
     }
 
     fn select(&mut self, track: Option<usize>) {
-        let key = track.and_then(|index| self.history.tracks.get(index)).map(|track| track.key);
+        let history = &self.histories[self.kind.index()];
+        let key = track.and_then(|index| history.tracks.get(index)).map(|track| track.key);
         if key != self.view.selected {
             self.view.selected = key;
             self.publish();
         }
     }
 
-    fn interval(&self) -> Duration {
-        if self.shown {
-            SHOWN
-        } else {
-            HIDDEN
-        }
+    fn interval(&self, kind: Network) -> Duration {
+        let (shown, hidden) = kind.intervals();
+        Duration::from_secs(if self.shown { shown } else { hidden })
     }
 }
 
 #[allow(non_snake_case)]
 impl MastModel {
-    /// start recording. to be called once, from QML
+    /// start recording every network. to be called once, from QML
     fn start(&mut self) {
-        if self.recorder.is_some() {
+        if !self.recorders.is_empty() {
             return;
         }
         let fake = std::env::var_os("MAST_FAKE").is_some();
-        if fake {
-            // half an hour of made up past, to have something to look at
-            let now = recorder::now();
-            for step in (1..=360).rev() {
-                let snapshot = FakeSource.poll(now - step as f64 * 5.0).expect("the fake source always answers");
-                self.history.push(snapshot);
-            }
-            self.publish();
-        }
-        let this = QPointer::from(&*self);
-        let deliver = qmetaobject::queued_callback(move |result: Result<Snapshot, String>| {
-            if let Some(this) = this.as_pinned() {
-                this.borrow_mut().receive(result);
-            }
-        });
-        self.recorder = Some(Recorder::start(
-            move || -> Result<Box<dyn Source>, String> {
-                if fake {
-                    Ok(Box::new(FakeSource))
-                } else {
-                    Ok(Box::new(OfonoSource::new()?))
+        for kind in Network::ALL {
+            if fake {
+                // half an hour of made up past, to have something to look at
+                let now = recorder::now();
+                let step = kind.intervals().0 as f64;
+                let mut source: Box<dyn Source> = if kind == Network::Wifi { Box::new(FakeWifi) } else { Box::new(FakeSource) };
+                for back in (1..=(1800.0 / step) as u32).rev() {
+                    let snapshot = source.poll(now - back as f64 * step, false).expect("a fake source always answers");
+                    self.histories[kind.index()].push(snapshot);
                 }
-            },
-            self.interval(),
-            deliver,
-        ));
+            }
+            let this = QPointer::from(&*self);
+            let deliver = qmetaobject::queued_callback(move |result: Result<Snapshot, String>| {
+                if let Some(this) = this.as_pinned() {
+                    this.borrow_mut().receive(kind, result);
+                }
+            });
+            let recorder = Recorder::start(
+                move || -> Result<Box<dyn Source>, String> {
+                    Ok(match (kind, fake) {
+                        (Network::Cell, true) => Box::new(FakeSource),
+                        (Network::Wifi, true) => Box::new(FakeWifi),
+                        (Network::Cell, false) => Box::new(OfonoSource::new()?),
+                        (Network::Wifi, false) => Box::new(WifiSource::new()?),
+                    })
+                },
+                self.interval(kind),
+                deliver,
+            );
+            recorder.set_thorough(kind == Network::Wifi && self.scanning);
+            self.recorders.push(recorder);
+        }
+        self.publish();
+    }
+
+    /// show another network. what is selected in each one is kept
+    fn setNetworkType(&mut self, network: QString) {
+        let Some(kind) = Network::from_id(&network.to_string()).filter(|kind| *kind != self.kind) else { return };
+        self.selections[self.kind.index()] = self.view.selected.take();
+        self.kind = kind;
+        self.view.selected = self.selections[kind.index()];
+        self.networkType = QString::from(kind.id());
+        (self.strengthMin, self.strengthMax) = kind.scale();
+        self.ringEdges = ring_edges(kind);
+        self.ringNames = ring_names(kind);
+        self.view_changed();
+        self.publish();
+        self.publish_error();
+    }
+
+    /// scan wifi at every reading, or only when asked. a scan costs power
+    fn setScanning(&mut self, scanning: bool) {
+        if scanning != self.scanning {
+            self.scanning = scanning;
+            if let Some(recorder) = self.recorders.get(Network::Wifi.index()) {
+                recorder.set_thorough(scanning);
+            }
+            self.error_changed();
+        }
+    }
+
+    /// read the network shown now, without waiting for its interval, scanning if it is wifi
+    fn refresh(&mut self) {
+        if let Some(recorder) = self.recorders.get(self.kind.index()) {
+            recorder.refresh();
+            self.asked[self.kind.index()] = true;
+            self.publish_error();
+        }
     }
 
     fn setChartType(&mut self, chart: QString) {
@@ -449,7 +545,7 @@ impl MastModel {
 
     /// select the arc at this place, in units of the chart radius from its centre
     fn selectArcAt(&mut self, x: f64, y: f64) {
-        let track = state::hit(&self.drawn_arcs, x, y).map(|index| self.drawn_arcs[index].track);
+        let track = state::hit(&self.drawn_arcs, self.kind.rings().len(), x, y).map(|index| self.drawn_arcs[index].track);
         self.select(track);
     }
 
@@ -465,8 +561,8 @@ impl MastModel {
     /// whether the app or its cover is on screen: readings are further apart when it is not
     fn setShown(&mut self, shown: bool) {
         self.shown = shown;
-        if let Some(recorder) = &self.recorder {
-            recorder.set_interval(self.interval());
+        for (kind, recorder) in Network::ALL.into_iter().zip(&self.recorders) {
+            recorder.set_interval(self.interval(kind));
         }
     }
 }
@@ -475,6 +571,10 @@ impl MastModel {
 mod tests {
     use super::*;
     use crate::history::tests::{cell, snapshot};
+    use crate::source::Tech;
+
+    const STRENGTH_MIN: f64 = -140.0;
+    const STRENGTH_MAX: f64 = -44.0;
 
     fn model() -> MastModel {
         let mut model = MastModel::default();
@@ -482,8 +582,9 @@ mod tests {
         for step in 0..=20 {
             let mut now = snapshot(step as f64 * 5.0, vec![cell(1, true, -92.0), cell(2, false, -130.0)]);
             now.address = Some("10.0.0.1".to_owned());
+            now.latency = Some(23.4);
             now.network = Some("Operator".to_owned());
-            model.receive(Ok(now));
+            model.receive(Network::Cell, Ok(now));
         }
         model
     }
@@ -508,6 +609,7 @@ mod tests {
         assert_eq!(model.connectedQuality.to_string(), "");
         assert_eq!(model.network.to_string(), "Operator");
         assert_eq!(model.address.to_string(), "10.0.0.1");
+        assert_eq!(model.latency.to_string(), "23 ms");
         assert_eq!(model.dots.len(), 2);
         assert!(model.following);
         assert!(model.timeTicks.len() >= 3);
@@ -552,7 +654,7 @@ mod tests {
     #[test]
     fn a_tap_on_an_arc_selects_it() {
         let mut model = model();
-        let radius = (state::ring_radii(2).0 + state::ring_radii(2).1) / 2.0;
+        let radius = (state::ring_radii(2, 4).0 + state::ring_radii(2, 4).1) / 2.0;
         // just after the start of the arcs, where the shortest one still is
         let angle = (state::START + 0.02) * std::f64::consts::TAU;
         model.selectArcAt(radius * angle.sin(), -radius * angle.cos());
@@ -565,7 +667,7 @@ mod tests {
     fn a_cell_that_left_keeps_its_last_values() {
         let mut model = model();
         model.selectLineAt(0.9, (-130.0 - STRENGTH_MIN) / (STRENGTH_MAX - STRENGTH_MIN));
-        model.receive(Ok(snapshot(105.0, vec![cell(1, true, -92.0)])));
+        model.receive(Network::Cell, Ok(snapshot(105.0, vec![cell(1, true, -92.0)])));
         assert_eq!(model.detailsTitle.to_string(), "PCI 2");
         assert_eq!(field(&(&model.details).into_iter().next().unwrap().clone(), "key"), "seen");
         assert_eq!(model.arcs.len(), 1);
@@ -584,10 +686,10 @@ mod tests {
     #[test]
     fn an_error_is_shown_until_a_reading_comes() {
         let mut model = model();
-        model.receive(Err("oFono does not answer".to_owned()));
+        model.receive(Network::Cell, Err("oFono does not answer".to_owned()));
         assert_eq!(model.error.to_string(), "oFono does not answer");
         assert_eq!(model.lines.len(), 2);
-        model.receive(Ok(snapshot(110.0, vec![cell(1, true, -92.0)])));
+        model.receive(Network::Cell, Ok(snapshot(110.0, vec![cell(1, true, -92.0)])));
         assert_eq!(model.error.to_string(), "");
     }
 
@@ -596,13 +698,13 @@ mod tests {
         let mut model = MastModel::default();
         let mut lte = cell(1, true, -92.0);
         lte.values = vec![("rsrp".to_owned(), "-92 dBm".to_owned()), ("rsrq".to_owned(), "-11 dB".to_owned())];
-        model.receive(Ok(snapshot(0.0, vec![lte])));
+        model.receive(Network::Cell, Ok(snapshot(0.0, vec![lte])));
         assert_eq!(model.connectedQuality.to_string(), "-11 dB");
         let mut umts = cell(1, true, -92.0);
         umts.values = vec![("bitErrorRate".to_owned(), "2".to_owned())];
-        model.receive(Ok(snapshot(5.0, vec![umts])));
+        model.receive(Network::Cell, Ok(snapshot(5.0, vec![umts])));
         assert_eq!(model.connectedQuality.to_string(), "BER 2");
-        model.receive(Ok(snapshot(10.0, vec![cell(2, false, -100.0)])));
+        model.receive(Network::Cell, Ok(snapshot(10.0, vec![cell(2, false, -100.0)])));
         assert_eq!(model.connectedQuality.to_string(), "");
         assert_eq!(model.connectedStrength.to_string(), "");
     }
@@ -614,5 +716,67 @@ mod tests {
         assert_eq!(model.chartType.to_string(), "state");
         model.setChartType(QString::from("timeline"));
         assert_eq!(model.chartType.to_string(), "timeline");
+    }
+
+    fn access_point(code: i64, connected: bool, strength: f64) -> crate::source::Reading {
+        let mut reading = cell(code, connected, strength);
+        reading.key.tech = Tech::Wifi5;
+        reading.label = format!("wifi{code}");
+        reading.name = None;
+        reading.values = vec![("margin".to_owned(), "21 dB".to_owned())];
+        reading
+    }
+
+    #[test]
+    fn every_network_is_recorded_and_one_is_shown() {
+        let mut model = model();
+        model.receive(Network::Wifi, Ok(snapshot(100.0, vec![access_point(7, true, -60.0)])));
+        // cells still show
+        assert_eq!(model.networkType.to_string(), "cell");
+        assert_eq!(model.arcs.len(), 2);
+        assert_eq!(model.ringNames.len(), 4);
+        assert_eq!(model.strengthMin, -140.0);
+
+        model.setNetworkType("wifi".into());
+        assert_eq!(model.networkType.to_string(), "wifi");
+        assert_eq!(model.arcs.len(), 1);
+        assert_eq!(model.connectedId.to_string(), "wifi7");
+        assert_eq!(model.connectedType.to_string(), "5 GHz");
+        assert_eq!(model.connectedQuality.to_string(), "21 dB");
+        assert_eq!(model.ringNames.len(), 3);
+        assert_eq!(model.ringEdges.len(), 4);
+        assert_eq!((model.strengthMin, model.strengthMax), (-100.0, -30.0));
+        assert_eq!(field(&model.details[0], "label"), "Margin");
+        // a cell reading does not change what shows
+        model.receive(Network::Cell, Ok(snapshot(105.0, vec![cell(1, true, -92.0)])));
+        assert_eq!(model.connectedId.to_string(), "wifi7");
+
+        model.setNetworkType("cell".into());
+        assert_eq!(model.connectedId.to_string(), "cell1");
+        assert_eq!(model.arcs.len(), 1);
+        model.setNetworkType("bluetooth".into());
+        assert_eq!(model.networkType.to_string(), "cell");
+    }
+
+    #[test]
+    fn each_network_keeps_its_selection_and_its_error() {
+        let mut model = model();
+        model.receive(Network::Wifi, Ok(snapshot(100.0, vec![access_point(7, true, -60.0), access_point(8, false, -70.0)])));
+        model.selectTrack(1);
+        assert_eq!(model.detailsTitle.to_string(), "PCI 2");
+        model.setNetworkType("wifi".into());
+        assert!(!model.hasSelection);
+        model.selectTrack(1);
+        assert_eq!(model.detailsTitle.to_string(), "wifi8");
+        model.receive(Network::Cell, Err("no modem".to_owned()));
+        assert_eq!(model.error.to_string(), "");
+        model.setNetworkType("cell".into());
+        assert_eq!(model.detailsTitle.to_string(), "PCI 2");
+        assert_eq!(model.error.to_string(), "no modem");
+        model.receive(Network::Wifi, Err("Wifi is off".to_owned()));
+        assert_eq!(model.error.to_string(), "no modem");
+        model.setNetworkType("wifi".into());
+        assert_eq!(model.detailsTitle.to_string(), "wifi8");
+        assert_eq!(model.error.to_string(), "Wifi is off");
     }
 }

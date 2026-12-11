@@ -1,7 +1,7 @@
 #!/bin/bash
 # build the rpm, install it in the SDK emulator, start the app and take a screenshot
 #   scripts/emulator-run.sh [--no-build] [screenshot.png]
-# the app is started with MAST_FAKE=1: the emulator has no modem, cells are made up
+# the app is started with MAST_FAKE=1: the emulator has no modem and no wifi, cells and access points are made up
 # only ever talks to the emulator (ssh on 127.0.0.1:2223), never to a real device
 set -e
 cd "$(dirname "$0")/.."

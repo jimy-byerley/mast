@@ -5,7 +5,6 @@
 
 use super::bucket;
 use crate::history::History;
-use crate::source::strength_fraction;
 
 /// a piece of line drawn in one go: same color and same width all along
 #[derive(Clone, Debug, PartialEq)]
@@ -73,8 +72,9 @@ pub fn layout(history: &History, start: f64, end: f64, columns: usize) -> Timeli
 
             let mut line: Option<Line> = None;
             let mut column = f64::NEG_INFINITY;
+            let mut previous = (0.0, 0.0);
             for (rank, point) in shown.iter().enumerate() {
-                let position = (place(point.time), strength_fraction(point.strength));
+                let position = (place(point.time), history.kind.strength_fraction(point.strength));
                 let color = bucket(point.quality);
                 let same = line.as_ref().map_or(false, |line| line.connected == point.connected && line.bucket == color);
                 if same {
@@ -86,14 +86,21 @@ pub fn layout(history: &History, start: f64, end: f64, columns: usize) -> Timeli
                     column = here;
                     line.as_mut().unwrap().points.push(position);
                 } else {
-                    // a piece ends where the next one starts, so the line has no hole
+                    // a piece ends where the next one starts, so the line has no hole. the wide piece
+                    // of a connection ends at its last reading: the way to the next one is not wide
+                    let mut points = vec![position];
                     if let Some(mut done) = line.take() {
-                        done.points.push(position);
+                        if done.connected && !point.connected {
+                            points.insert(0, previous);
+                        } else {
+                            done.points.push(position);
+                        }
                         timeline.lines.push(done);
                     }
                     column = (position.0 * columns).floor();
-                    line = Some(Line { track: index, connected: point.connected, bucket: color, points: vec![position] });
+                    line = Some(Line { track: index, connected: point.connected, bucket: color, points });
                 }
+                previous = position;
             }
             timeline.lines.extend(line);
 
@@ -104,7 +111,7 @@ pub fn layout(history: &History, start: f64, end: f64, columns: usize) -> Timeli
                     timeline.dots.push(Dot {
                         track: index,
                         time: place(point.time),
-                        strength: strength_fraction(point.strength),
+                        strength: history.kind.strength_fraction(point.strength),
                         bucket: bucket(point.quality),
                     });
                 }
@@ -116,10 +123,10 @@ pub fn layout(history: &History, start: f64, end: f64, columns: usize) -> Timeli
                 let before = after.saturating_sub(1);
                 let (a, b) = (&shown[before], &shown[after]);
                 if b.time <= a.time || time <= a.time {
-                    return strength_fraction(if time <= a.time { a.strength } else { b.strength });
+                    return history.kind.strength_fraction(if time <= a.time { a.strength } else { b.strength });
                 }
                 let ratio = ((time - a.time) / (b.time - a.time)).clamp(0.0, 1.0);
-                strength_fraction(a.strength + (b.strength - a.strength) * ratio)
+                history.kind.strength_fraction(a.strength + (b.strength - a.strength) * ratio)
             };
             let from = shown[0].time.max(start);
             let to = shown[shown.len() - 1].time.min(end);
@@ -137,10 +144,10 @@ pub fn layout(history: &History, start: f64, end: f64, columns: usize) -> Timeli
         // on the line connected at that time
         let on = history.tracks.iter().enumerate().find_map(|(index, track)| {
             let point = track.segments.iter().flatten().find(|point| point.time >= *time)?;
-            (point.connected && point.time - time < crate::history::MAX_STEP).then_some((index, point.strength))
+            (point.connected && point.time - time < history.kind.max_step()).then_some((index, point.strength))
         });
         if let Some((track, strength)) = on {
-            timeline.addresses.push(Tag { track, time: place(*time), strength: strength_fraction(strength), text: address.clone(), end: false });
+            timeline.addresses.push(Tag { track, time: place(*time), strength: history.kind.strength_fraction(strength), text: address.clone(), end: false });
         }
     }
     timeline
@@ -177,7 +184,8 @@ pub fn hit(lines: &[Line], x: f64, y: f64, width: f64, height: f64, reach: f64) 
 mod tests {
     use super::*;
     use crate::history::tests::{cell, snapshot};
-    use crate::source::{STRENGTH_MAX, STRENGTH_MIN};
+    const STRENGTH_MIN: f64 = -140.0;
+    const STRENGTH_MAX: f64 = -44.0;
 
     const MIDDLE: f64 = (STRENGTH_MIN + STRENGTH_MAX) / 2.0;
 
@@ -291,5 +299,18 @@ mod tests {
         assert_eq!(hit(&timeline.lines, 0.5, 0.52, 1000.0, 500.0, 20.0), Some(0));
         assert_eq!(hit(&timeline.lines, 0.5, 0.03, 1000.0, 500.0, 20.0), Some(1));
         assert_eq!(hit(&timeline.lines, 0.5, 0.25, 1000.0, 500.0, 20.0), None);
+    }
+
+    #[test]
+    fn the_wide_piece_ends_at_the_last_connected_reading() {
+        let mut history = History::default();
+        for step in 0..=4 {
+            history.push(snapshot(step as f64 * 5.0, vec![cell(1, step == 1 || step == 2, MIDDLE)]));
+        }
+        let timeline = layout(&history, 0.0, 20.0, 1000);
+        let pieces: Vec<(bool, f64, f64)> =
+            timeline.lines.iter().map(|line| (line.connected, line.points[0].0, line.points[line.points.len() - 1].0)).collect();
+        // wide from the reading it attached at to the last one it was attached at
+        assert_eq!(pieces, vec![(false, 0.0, 0.25), (true, 0.25, 0.5), (false, 0.5, 1.0)]);
     }
 }

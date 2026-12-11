@@ -4,7 +4,8 @@ choices marked *(to confirm)* were made during the implementation and are listed
 
 ## done so far
 
-- cell networks only, live recording only. the wifi and bluetooth buttons are shown disabled. the save and records buttons, and viewing a record, are not there yet
+- cell networks and wifi, live recording only. the bluetooth button is shown disabled. the save and records buttons, and viewing a record, are not there yet
+- every network type is recorded from the start of the app, each by its own thread with its own history (`Network` in `src/source/mod.rs`); the buttons only choose which one shows. each keeps its own selection and its own error. the time window is shared
 
 ## reading the cells
 
@@ -14,18 +15,30 @@ choices marked *(to confirm)* were made during the implementation and are listed
 - cells of all modems are shown together. with two SIMs in use there are two connected cells; the details and the cover show the first one *(to confirm)*
 - a cell is the same over time when it has the same technology, channel (`earfcn`, `uarfcn`, `arfcn`) and code (`pci`, `psc`, `bsic`): this is all that is known of a neighbour, so its line goes on when the phone attaches to it *(to confirm)*
 - identifier of a cell: station and sector from its cell id (`517275-6`) once the phone has been attached to it, as the full identity is only given then; `PCI 106` before. the identity is kept when the phone leaves the cell
-- interval: 5 s while the app or its cover is on screen, 30 s otherwise *(to confirm)*. nothing keeps the phone awake: with the screen off the phone sleeps and the recording has gaps
-- `MAST_FAKE=1` in the environment replaces oFono by made up cells (`src/source/fake.rs`) and fills half an hour of past, for the emulator which has no modem. the scripts set it, nothing else does
+- interval for cells: 5 s while the app or its cover is on screen, 30 s otherwise *(to confirm)*. nothing keeps the phone awake: with the screen off the phone sleeps and the recording has gaps
+- `MAST_FAKE=1` in the environment replaces oFono and ConnMan by made up cells and access points (`src/source/fake.rs`) and fills half an hour of past, for the emulator which has no modem and no wifi. the scripts set it, nothing else does
+
+## reading wifi
+
+- from ConnMan (`net.connman.Manager.GetServices`), the only source an app has: wpa_supplicant only answers to root. nothing of it was seen on a phone yet *(all of this section: to confirm on the C2)*
+- ConnMan has one service per network (name and security), with the access point it would use. an access point is the same over time when it has the same hardware address (`BSSID`); the path of the service is used when the address is not given. of several access points with one name only one shows at a time, and a change of access point starts another line
+- its identifier is the name of the network, or `hidden` and the end of its address
+- a scan costs power: a reading only takes what ConnMan saw by itself, unless it was asked with the refresh button, or the scan button is on (off at start, not remembered). a scan is asked to ConnMan (`net.connman.Technology.Scan`) and waited for; refused, the reading goes on without. wifi is never switched on by the app: off, the chart says so
+- interval: 1 minute while the app or its cover is on screen, 5 minutes otherwise. two readings more than 400 s apart are not joined
+- the address of the phone is the one of the connected service. for the access point in use, the link quality and level of `/proc/net/wireless` are added to the details
+- rings of the state chart: the bands 2.4 GHz, 5 GHz and 6 GHz from the centre *(to confirm)*. without a frequency an access point goes in the first one
 
 ## strength and quality
 
-- strength is in dBm on a scale fixed from -140 to -44: `-rsrp` in 4G, `-113 + 2 x signalStrength` in 2G and 3G *(to confirm, 2G and 3G not seen on a phone yet)*
-- quality goes from 0 to 1: in 4G from `rsrq`, -3 dB being the best and -20 dB the worst; in 2G and 3G from `bitErrorRate` (0 best, 7 worst). without a value the line is grey *(to confirm)*
+- cell strength is in dBm on a scale fixed from -140 to -44: `-rsrp` in 4G, `-113 + 2 x signalStrength` in 2G and 3G *(to confirm, 2G and 3G not seen on a phone yet)*
+- cell quality goes from 0 to 1: in 4G from `rsrq`, -3 dB being the best and -20 dB the worst; in 2G and 3G from `bitErrorRate` (0 best, 7 worst). without a value the line is grey *(to confirm)*
+- wifi strength is in dBm on a scale fixed from -100 to -30: the `Strength` of ConnMan (0 to 100) minus 120
+- wifi quality is an estimate, as ConnMan measures none: the margin of the access point above the strongest other one on an overlapping channel (2.4 GHz channels less than 5 apart, same channel in the other bands), or above -95 dBm when it is alone. 5 dB is the worst, 40 dB the best *(to confirm)*
 - the color scale has 8 steps from the normal color of the theme (worst) to its accent color (best)
 
 ## history
 
-- `src/history/` keeps one track per cell: runs of consecutive readings. a cell missing from a reading ends its run; so do two readings more than 90 s apart, so that a sleep of the phone is not drawn as a line
+- `src/history/` keeps one track per cell or access point: runs of consecutive readings. one missing from a reading ends its run; so do two readings more than 90 s apart (400 s for wifi), so that a sleep of the phone is not drawn as a line
 - a track is forgotten 2 hours after the cell was last seen
 - the state chart shows the newest reading only
 
@@ -36,13 +49,13 @@ choices marked *(to confirm)* were made during the implementation and are listed
 - timeline: time runs along the long side of the chart, newest at the bottom in portrait and at the right in landscape *(to confirm)*. it shows 10 minutes at start, from 1 minute to 2 hours by pinching
 - dragging along time moves the window. it follows the newest point again when dragged back to it, or with the button that shows when it does not
 - a line is cut in pieces of one color and one width; points falling on the same pixel are merged
-- the line of the connected cell is 5 times wider, with a round dot where the phone attached to the cell and where it left it
-- identifiers are at both ends of what shows of each run, and moved along the strength axis when they would cover one another
+- the line of the connected cell is 5 times wider, from the first reading the phone was attached at to the last one, with a round dot at both
+- identifiers are at both ends of what shows of each run, and moved along the strength axis when they would cover one another. in portrait, when a row is full they go on further rows, up to 4
 - an address label is put where the address of the phone changed, on the line connected at that time
 - state chart: rings 2G to 5G from the centre, named beside the line the arcs start from, arcs start at the bottom and go clockwise, a full turn being the top of the strength scale. the connected cell takes the whole width of its ring, the others half of it *(to confirm)*
 - a tap selects the cell whose identifier is under the finger, else the nearest line within 40 pixels, or the shortest arc under the finger. identifiers are drawn on the canvas: their places are kept at each painting to answer taps. a tap elsewhere, or the cross in the details, goes back to the connected cell
 - a selected cell that is not received anymore keeps its last values, with the time it was last seen
-- a legend (`Legend.qml`) sits where lines and arcs seldom go: the strong side of the timeline, the lower right of the state chart
+- the legend is hidden until asked with its button. it (`Legend.qml`) sits where lines and arcs seldom go: the strong side of the timeline (the middle of it in landscape, away from the identifiers), the lower right of the state chart
 - the state chart has strength marks around it, one every 10 dBm and a number every 20; identifiers are further out
 - the theme has no color for a selection, so one is made: vivid, with the hue opposite to the accent. what is selected has no outline: its quality scale goes to the selection color instead of the accent, and starts from a light tint of it (35%) instead of the normal color, so that a selected cell of poor quality still shows. its identifier is written in the selection color
 - the button changing the chart shows the other chart, with icons of the app (`qml/icons/`)
@@ -50,9 +63,9 @@ choices marked *(to confirm)* were made during the implementation and are listed
 ## details
 
 - the address of the phone on the network is the first line, whatever cell is selected. it is also on the cover, under the identifier of the connected cell, its technology and the operator
-- the cover also has the strength of the connected cell and its quality as the modem gives it (`rsrq`, or the bit error rate in 2G and 3G), in the middle of the chart as on the cover of saillight: the rings are squeezed around a bigger centre there (`hole` of `StateChart.qml`). arcs have no outline on the cover
-
-- every value oFono gives, with a name, a unit and a description (`describe` in `src/source/cell.rs`). derived values are added where they help: station and sector of a cell id, band of a 4G channel, distance of a timing advance
+- the cover also has the strength of the connected cell and its quality as the modem gives it (`rsrq`, or the bit error rate in 2G and 3G; the margin for wifi), in the middle of the chart as on the cover of saillight: the rings are squeezed around a bigger centre there (`hole` of `StateChart.qml`). arcs have no outline on the cover. the cover shows the network type chosen in the app
+- latency is under the address: the time a TCP connection to 8.8.8.8 port 53 takes to open (`src/source/latency.rs`), as an app cannot send a ping. measured at a reading when the last measure is older than 30 s. it only shows for the network the internet goes through: the one whose address the system picks to reach 8.8.8.8. it is not recorded over time
+- every value oFono or ConnMan gives, with a name, a unit and a description (`describe` in `src/source/cell.rs` and `wifi.rs`). derived values are added where they help: station and sector of a cell id, band of a 4G channel, distance of a timing advance
 - a tap on a value shows its description over the page until the next tap
 
 ## tests

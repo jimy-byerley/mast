@@ -231,7 +231,9 @@ Item {
                     box.x = x - box.width / 2
                     box.y = tag.end ? y - gap - box.height : y + gap
                     box.x = Math.max(chart.plotX, Math.min(chart.width - box.width, box.x))
-                    box = Logic.avoid(placed, box, false, chart.fontSize, chart.plotX, chart.width)
+                    // long names do not all fit side by side: further rows go towards the lines
+                    box = Logic.place(placed, box, false, chart.fontSize, chart.plotX, chart.width,
+                                      (tag.end ? -1 : 1) * (box.height + gap / 2), 4)
                 } else {
                     box.x = tag.end ? x - gap - box.width : x + gap
                     box.y = Math.max(chart.plotY, y - gap - box.height)

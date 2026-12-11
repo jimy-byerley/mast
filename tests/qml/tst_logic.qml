@@ -85,6 +85,22 @@ TestCase {
         compare(Logic.avoid(taken, { x: 55, y: 0, width: 20, height: 10 }, false, 5, 0, 100).x, 55)
     }
 
+    function test_a_full_row_goes_on_the_next_one() {
+        // a row 100 wide holding a box of 60: no room for another of 60
+        var placed = [{ x: 0, y: 0, width: 60, height: 10 }]
+        var box = Logic.place(placed, { x: 20, y: 0, width: 60, height: 10 }, false, 10, 0, 100, 12, 3)
+        compare(box.y, 12)
+        compare(box.x, 20)
+        // room on the first row is taken first
+        var small = Logic.place(placed, { x: 50, y: 0, width: 30, height: 10 }, false, 10, 0, 100, 12, 3)
+        compare(small.y, 0)
+        compare(small.x, 60)
+        // nowhere: left where it was
+        var none = Logic.place(placed, { x: 20, y: 0, width: 60, height: 10 }, false, 10, 0, 100, 0, 3)
+        compare(none.x, 20)
+        compare(none.y, 0)
+    }
+
     function test_hsl_and_back() {
         compare(Logic.hsl(Qt.rgba(1, 0, 0, 1)), [0, 1, 0.5])
         fuzzyCompare(Logic.hsl(Qt.rgba(0, 1, 0, 1))[0], 1 / 3, 1e-9)

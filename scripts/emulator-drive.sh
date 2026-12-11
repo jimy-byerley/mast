@@ -5,7 +5,7 @@
 #   scripts/emulator-drive.sh <folder for screenshots> "<statement>" ["<statement>" ...]
 # statements see the ids of qml/pages/MainPage.qml, eg.
 #   scripts/emulator-drive.sh target/drive "page.model.setChartType(\"state\")" "page.model.pan(0.5)"
-# the app is started with MAST_FAKE=1: the emulator has no modem, cells are made up
+# the app is started with MAST_FAKE=1: the emulator has no modem and no wifi, cells and access points are made up
 # the app must be installed (scripts/emulator-run.sh). the qml of the project is copied first,
 # so qml changes need no rebuild. the real main page is put back at the end.
 # only ever talks to the emulator (ssh on 127.0.0.1:2223), never to a real device

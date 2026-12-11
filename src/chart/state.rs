@@ -5,10 +5,7 @@
 use std::f64::consts::TAU;
 
 use crate::history::History;
-use crate::source::strength_fraction;
 
-/// number of rings: 2G, 3G, 4G, 5G from the centre
-pub const RINGS: usize = 4;
 /// radius of the empty disc in the middle
 pub const CENTRE: f64 = 0.24;
 /// where every arc starts: the bottom
@@ -16,9 +13,9 @@ pub const START: f64 = 0.5;
 /// part of its ring an arc takes when the phone is not attached to it
 const THIN: f64 = 0.5;
 
-/// inner and outer radius of a ring
-pub fn ring_radii(ring: usize) -> (f64, f64) {
-    let width = (1.0 - CENTRE) / RINGS as f64;
+/// inner and outer radius of a ring, out of `rings`
+pub fn ring_radii(ring: usize, rings: usize) -> (f64, f64) {
+    let width = (1.0 - CENTRE) / rings.max(1) as f64;
     (CENTRE + width * ring as f64, CENTRE + width * (ring + 1) as f64)
 }
 
@@ -56,14 +53,14 @@ pub fn layout(history: &History) -> Vec<Arc> {
         .filter_map(|(index, track)| {
             let strength = track.last.strength?;
             let ring = track.key.tech.ring();
-            let (inner, outer) = ring_radii(ring);
+            let (inner, outer) = ring_radii(ring, history.kind.rings().len());
             let margin = if track.last.connected { 0.0 } else { (outer - inner) * (1.0 - THIN) / 2.0 };
             Some(Arc {
                 track: index,
                 ring,
                 inner: inner + margin,
                 outer: outer - margin,
-                sweep: strength_fraction(strength),
+                sweep: history.kind.strength_fraction(strength),
                 quality: track.last.quality,
                 connected: track.last.connected,
                 text: track.id().to_owned(),
@@ -116,14 +113,14 @@ pub fn turn_of(x: f64, y: f64) -> f64 {
 }
 
 /// the arc under a point: the shortest of those passing there, as it is the one drawn on top.
-/// a thin arc answers on the whole width of its ring
-pub fn hit(arcs: &[Arc], x: f64, y: f64) -> Option<usize> {
+/// a thin arc answers on the whole width of its ring, one of `rings`
+pub fn hit(arcs: &[Arc], rings: usize, x: f64, y: f64) -> Option<usize> {
     let radius = x.hypot(y);
     let along = (turn_of(x, y) - START).rem_euclid(1.0);
     arcs.iter()
         .enumerate()
         .filter(|(_, arc)| {
-            let (inner, outer) = ring_radii(arc.ring);
+            let (inner, outer) = ring_radii(arc.ring, rings);
             radius >= inner && radius <= outer && along <= arc.sweep
         })
         .min_by(|(_, a), (_, b)| a.sweep.total_cmp(&b.sweep))
@@ -134,7 +131,9 @@ pub fn hit(arcs: &[Arc], x: f64, y: f64) -> Option<usize> {
 mod tests {
     use super::*;
     use crate::history::tests::{cell, snapshot};
-    use crate::source::{STRENGTH_MAX, STRENGTH_MIN};
+    const STRENGTH_MIN: f64 = -140.0;
+    const STRENGTH_MAX: f64 = -44.0;
+    const RINGS: usize = 4;
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-9
@@ -153,9 +152,9 @@ mod tests {
 
     #[test]
     fn rings_fill_the_chart() {
-        assert!(close(ring_radii(0).0, CENTRE));
-        assert!(close(ring_radii(RINGS - 1).1, 1.0));
-        assert!(close(ring_radii(1).1, ring_radii(2).0));
+        assert!(close(ring_radii(0, RINGS).0, CENTRE));
+        assert!(close(ring_radii(RINGS - 1, RINGS).1, 1.0));
+        assert!(close(ring_radii(1, RINGS).1, ring_radii(2, RINGS).0));
     }
 
     #[test]
@@ -172,7 +171,7 @@ mod tests {
     #[test]
     fn the_connected_arc_takes_its_whole_ring() {
         let arcs = layout(&sample());
-        let (inner, outer) = ring_radii(2);
+        let (inner, outer) = ring_radii(2, RINGS);
         assert!(arcs[1].connected);
         assert!(close(arcs[1].inner, inner) && close(arcs[1].outer, outer));
         assert!(arcs[0].inner > inner && arcs[0].outer < outer);
@@ -189,16 +188,16 @@ mod tests {
     #[test]
     fn the_shortest_arc_under_the_point_is_hit() {
         let arcs = layout(&sample());
-        let radius = (ring_radii(2).0 + ring_radii(2).1) / 2.0;
+        let radius = (ring_radii(2, RINGS).0 + ring_radii(2, RINGS).1) / 2.0;
         // left of the chart: a quarter turn after the bottom, both arcs pass there
-        assert_eq!(hit(&arcs, -radius * 0.95, radius * 0.3, ), Some(1));
+        assert_eq!(hit(&arcs, RINGS, -radius * 0.95, radius * 0.3), Some(1));
         // top: only the long one
-        assert_eq!(hit(&arcs, 0.01, -radius), Some(0));
+        assert_eq!(hit(&arcs, RINGS, 0.01, -radius), Some(0));
         // lower right: past the end of both
-        assert_eq!(hit(&arcs, radius * 0.7, radius * 0.7), None);
+        assert_eq!(hit(&arcs, RINGS, radius * 0.7, radius * 0.7), None);
         // other rings and the centre are empty
-        assert_eq!(hit(&arcs, 0.0, 0.0), None);
-        assert_eq!(hit(&arcs, 0.01, -(ring_radii(0).0 + 0.02)), None);
+        assert_eq!(hit(&arcs, RINGS, 0.0, 0.0), None);
+        assert_eq!(hit(&arcs, RINGS, 0.01, -(ring_radii(0, RINGS).0 + 0.02)), None);
     }
 
     #[test]
@@ -209,7 +208,7 @@ mod tests {
         let short = tags.iter().find(|tag| tag.arc == 1).unwrap();
         assert!(close(short.tip_turn, 0.75));
         assert!(close(short.turn, 0.75));
-        assert!(close(short.tip_radius, (ring_radii(2).0 + ring_radii(2).1) / 2.0));
+        assert!(close(short.tip_radius, (ring_radii(2, RINGS).0 + ring_radii(2, RINGS).1) / 2.0));
     }
 
     #[test]

@@ -1,13 +1,10 @@
 //! the last 2 hours of every network type, kept in memory
 pub mod record;
 
-use crate::source::{ApKey, Reading, Snapshot};
+use crate::source::{ApKey, Network, Reading, Snapshot};
 
 /// how long readings are kept, seconds
 pub const KEPT: f64 = 2.0 * 3600.0;
-/// two snapshots further apart than this are not joined by a line, seconds
-pub const MAX_STEP: f64 = 90.0;
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct Point {
     pub time: f64,
@@ -37,6 +34,8 @@ impl Track {
 
 #[derive(Default)]
 pub struct History {
+    /// what it records: gives the strength scale, the rings, and how far apart readings may be
+    pub kind: Network,
     /// in the order they were first seen
     pub tracks: Vec<Track>,
     /// address of the phone in the newest snapshot
@@ -46,9 +45,15 @@ pub struct History {
     /// time of the previous snapshot
     previous: Option<f64>,
     pub network: Option<String>,
+    /// time to reach the internet in the newest snapshot, milliseconds
+    pub latency: Option<f64>,
 }
 
 impl History {
+    pub fn new(kind: Network) -> History {
+        History { kind, ..History::default() }
+    }
+
     /// time of the newest snapshot
     pub fn latest(&self) -> Option<f64> {
         self.previous
@@ -79,7 +84,7 @@ impl History {
     pub fn push(&mut self, snapshot: Snapshot) {
         let time = snapshot.time;
         // a line only goes on from the snapshot right before, when that one is not too old
-        let joined = self.previous.filter(|previous| time - previous <= MAX_STEP && time > *previous);
+        let joined = self.previous.filter(|previous| time - previous <= self.kind.max_step() && time > *previous);
         for mut reading in snapshot.readings {
             let index = match self.track(reading.key) {
                 Some(index) => index,
@@ -114,6 +119,7 @@ impl History {
             }
         }
         self.address = snapshot.address;
+        self.latency = snapshot.latency;
         if snapshot.network.is_some() {
             self.network = snapshot.network;
         }
@@ -155,7 +161,7 @@ pub mod tests {
     }
 
     pub fn snapshot(time: f64, readings: Vec<Reading>) -> Snapshot {
-        Snapshot { time, readings, address: None, network: None }
+        Snapshot { time, readings, ..Snapshot::default() }
     }
 
     #[test]
@@ -188,7 +194,7 @@ pub mod tests {
         let mut history = History::default();
         history.push(snapshot(0.0, vec![cell(1, true, -90.0)]));
         history.push(snapshot(5.0, vec![cell(1, true, -90.0)]));
-        history.push(snapshot(5.0 + MAX_STEP + 1.0, vec![cell(1, true, -90.0)]));
+        history.push(snapshot(5.0 + 90.0 + 1.0, vec![cell(1, true, -90.0)]));
         assert_eq!(history.tracks[0].segments.len(), 2);
     }
 

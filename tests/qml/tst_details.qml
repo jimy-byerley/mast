@@ -15,6 +15,7 @@ TestCase {
         property string detailsTitle: "517275-6"
         property string network: "Operator"
         property string address: "10.0.0.1"
+        property string latency: "23 ms"
         property bool hasSelection: false
         property int cleared: 0
         function clearSelection() { cleared++ }
@@ -67,6 +68,15 @@ TestCase {
         compare(find(details.contentItem, "title").text, "517275-6")
         fake.detailsTitle = ""
         compare(find(details.contentItem, "title").text, "Not connected")
+    }
+
+    function test_the_latency_shows_when_there_is_one() {
+        var latency = find(details.contentItem, "latency")
+        compare(latency.text, "23 ms")
+        verify(latency.parent.visible)
+        fake.latency = ""
+        verify(!latency.parent.visible)
+        fake.latency = "23 ms"
     }
 
     function test_the_address_of_the_phone_shows_when_there_is_one() {
