@@ -10,6 +10,9 @@ Item {
     property var model
     // identifiers around the chart, with their arrows. without them the chart takes all the room
     property bool showTags: true
+
+    // a finger went across the chart: asks for the other chart
+    signal swiped()
     // radius of the empty centre, in chart radius. the rings are squeezed around a bigger one
     property real hole: model ? model.centre : 0
     onHoleChanged: canvas.requestPaint()
@@ -47,6 +50,21 @@ Item {
     // and the other way
     function unsqueezed(distance) {
         return distance < hole ? 0 : model.centre + (distance - hole) / (1 - hole) * (1 - model.centre)
+    }
+
+    // touches: a tap selects, a longer move asks for the other chart
+    property real pressX: 0
+    property real pressY: 0
+    function press(x, y) {
+        pressX = x
+        pressY = y
+    }
+    function release(x, y) {
+        var moved = Math.max(Math.abs(x - pressX), Math.abs(y - pressY))
+        if (moved > Theme.itemSizeMedium)
+            swiped()
+        else if (moved <= Theme.startDragDistance)
+            tap(x, y)
     }
 
     // select what is under a touch
@@ -151,8 +169,8 @@ Item {
                     context.stroke()
                 }
             }
-            // strength marks around the chart: one every 10 dBm, a number every 20
-            var marks = Logic.strengthTicks(chart.model.strengthMin, chart.model.strengthMax, 10)
+            // marks of the scale around the chart, a number every other one
+            var marks = Logic.strengthTicks(chart.model.axisMin, chart.model.axisMax, chart.model.axisStep / 2)
             context.lineWidth = 1
             context.strokeStyle = Logic.cssColor(chart.textColor, 0.35)
             context.fillStyle = Logic.cssColor(Theme.secondaryColor, 0.7)
@@ -160,12 +178,13 @@ Item {
             context.textBaseline = "middle"
             for (var m = 0; m < marks.length; m++) {
                 var at = chart.model.arcStart + marks[m].position
-                var numbered = marks[m].value % 20 === 0
+                var numbered = marks[m].value % chart.model.axisStep === 0
                 context.beginPath()
                 context.moveTo(chart.pixelX(at, 1), chart.pixelY(at, 1))
                 context.lineTo(chart.pixelX(at, numbered ? 1.035 : 1.02), chart.pixelY(at, numbered ? 1.035 : 1.02))
                 context.stroke()
-                if (numbered && chart.showTags)
+                // (the end of the scale is where the arcs start: no number there)
+                if (numbered && chart.showTags && marks[m].position < 0.999)
                     context.fillText(marks[m].value, chart.pixelX(at, 1.035) + Math.cos(Logic.canvasAngle(at)) * chart.fontSize * 1.1,
                                      chart.pixelY(at, 1.035) + Math.sin(Logic.canvasAngle(at)) * chart.fontSize * 0.8)
             }
@@ -209,6 +228,8 @@ Item {
     MouseArea {
         anchors.fill: parent
         enabled: chart.showTags
-        onClicked: chart.tap(mouse.x, mouse.y)
+        preventStealing: true
+        onPressed: chart.press(mouse.x, mouse.y)
+        onReleased: chart.release(mouse.x, mouse.y)
     }
 }

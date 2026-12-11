@@ -15,12 +15,18 @@ TestCase {
         property var ringNames: ["2G", "3G", "4G", "5G"]
         property real centre: 0.24
         property int buckets: 8
-        property real strengthMin: -140
-        property real strengthMax: -44
+        property real axisMin: -140
+        property real axisMax: -44
+        property real axisStep: 20
         property var calls: []
         property var tracks: []
         function selectArcAt(x, y) { var all = calls; all.push([x, y]); calls = all }
         function selectTrack(track) { var all = tracks; all.push(track); tracks = all }
+    }
+
+    SignalSpy {
+        id: swipes
+        signalName: "swiped"
     }
 
     Component {
@@ -68,6 +74,20 @@ TestCase {
         chart.tap(300 + chart.radius * 0.75, 250)
         fuzzyCompare(fake.calls[0][0], 0.62, 1e-9)
         fuzzyCompare(fake.calls[0][1], 0, 1e-9)
+    }
+
+    function test_a_swipe_asks_for_the_other_chart_and_selects_nothing() {
+        swipes.target = chart
+        swipes.clear()
+        chart.press(100, 250)
+        chart.release(400, 255)
+        compare(swipes.count, 1)
+        compare(fake.calls.length, 0)
+        // a tap is not a swipe
+        chart.press(300, 250)
+        chart.release(301, 250)
+        compare(swipes.count, 1)
+        compare(fake.calls.length, 1)
     }
 
     function test_room_is_left_for_the_identifiers() {

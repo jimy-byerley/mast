@@ -48,6 +48,15 @@ impl Network {
         }
     }
 
+    /// what the ends of the quality scale (0 and 1) are in the unit shown on the charts, dB:
+    /// `rsrq` for cells (2G and 3G have a bit error rate, put on the same scale), margin for wifi
+    pub fn quality_scale(self) -> (f64, f64) {
+        match self {
+            Network::Cell => (-20.0, -3.0),
+            Network::Wifi => (5.0, 40.0),
+        }
+    }
+
     /// time between two readings while the app or its cover shows, and while they do not, seconds
     pub fn intervals(self) -> (u64, u64) {
         match self {

@@ -2,9 +2,12 @@ import QtQuick 2.0
 import Sailfish.Silica 1.0
 import "../js/logic.js" as Logic
 
-// strength of every access point over time
+// quality or strength of every access point over time, as the model gives it
 Item {
     id: chart
+
+    // a finger went across the chart, not along time: asks for the other chart
+    signal swiped()
 
     // the MastModel, or anything with its properties and methods
     property var model
@@ -22,8 +25,10 @@ Item {
     readonly property real plotX: wideStrip
     // (the marks of the strength axis are at the bottom when time runs down, under the newest identifiers)
     readonly property real plotY: 0
-    readonly property real plotWidth: Math.max(1, width - plotX)
-    readonly property real plotHeight: Math.max(1, height - strip)
+    // room past the newest end of the lines, for their identifiers
+    readonly property real band: vertical ? Math.round(fontSize * 2.4 + Theme.paddingSmall * 3) : Math.round(fontSize * 7)
+    readonly property real plotWidth: Math.max(1, width - plotX - (vertical ? 0 : band))
+    readonly property real plotHeight: Math.max(1, height - strip - (vertical ? band : 0))
     // pixels along time and along strength
     readonly property real length: vertical ? plotHeight : plotWidth
     readonly property real breadth: vertical ? plotWidth : plotHeight
@@ -62,25 +67,33 @@ Item {
     }
 
     // touches. the functions the touch areas call are here so that tests can call them too
+    property real pressX: 0
+    property real pressY: 0
     property real lastX: 0
     property real lastY: 0
-    property real travelled: 0
+    // what the finger is doing since it went further than a tap: "pan" along time, "swipe" across
+    property string gesture: ""
     function press(x, y) {
-        lastX = x
-        lastY = y
-        travelled = 0
+        pressX = lastX = x
+        pressY = lastY = y
+        gesture = ""
     }
     function slide(x, y) {
         var moved = vertical ? y - lastY : x - lastX
         lastX = x
         lastY = y
-        travelled += Math.abs(moved)
+        var along = Math.abs(vertical ? y - pressY : x - pressX)
+        var across = Math.abs(vertical ? x - pressX : y - pressY)
+        if (gesture === "" && Math.max(along, across) > Theme.startDragDistance)
+            gesture = along >= across ? "pan" : "swipe"
         // dragging towards the newest side brings the past in
-        if (travelled > Theme.startDragDistance && moved !== 0)
+        if (gesture === "pan" && moved !== 0)
             model.pan(moved / length)
     }
     function release(x, y) {
-        if (travelled > Theme.startDragDistance)
+        if (gesture === "swipe" && Math.abs(vertical ? x - pressX : y - pressY) > Theme.itemSizeMedium)
+            swiped()
+        if (gesture !== "")
             return
         // an identifier, else a line
         var track = Logic.trackAt(labelBoxes, x, y, Theme.paddingMedium)
@@ -135,8 +148,8 @@ Item {
             context.lineJoin = "round"
             context.lineCap = "round"
 
-            // strength axis
-            var levels = Logic.strengthTicks(chart.model.strengthMin, chart.model.strengthMax, 20)
+            // axis of what is drawn
+            var levels = Logic.strengthTicks(chart.model.axisMin, chart.model.axisMax, chart.model.axisStep)
             context.lineWidth = 1
             context.strokeStyle = faint
             context.fillStyle = Logic.cssColor(Theme.secondaryColor)
@@ -147,12 +160,13 @@ Item {
                 context.lineTo(chart.pixelX(1, level.position), chart.pixelY(1, level.position))
                 context.stroke()
                 if (chart.vertical) {
-                    context.textAlign = l === 0 ? "left" : "center"
+                    // the numbers at the ends of the axis stay inside
+                    context.textAlign = level.position < 0.03 ? "left" : level.position > 0.97 ? "right" : "center"
                     context.textBaseline = "middle"
                     context.fillText(level.value, chart.pixelX(0, level.position), chart.height - chart.strip / 2)
                 } else {
                     context.textAlign = "right"
-                    context.textBaseline = l === 0 ? "bottom" : "middle"
+                    context.textBaseline = level.position < 0.03 ? "bottom" : level.position > 0.97 ? "top" : "middle"
                     context.fillText(level.value, chart.plotX - Theme.paddingSmall, chart.pixelY(0, level.position))
                 }
             }
@@ -176,10 +190,11 @@ Item {
                 }
             }
 
-            // nothing is drawn over the marks of the axes
+            // nothing is drawn over the marks of the axes. the identifiers go past the lines
             context.save()
             context.beginPath()
-            context.rect(chart.plotX, chart.plotY, chart.plotWidth, chart.plotHeight)
+            context.rect(chart.plotX, chart.plotY, chart.plotWidth + (chart.vertical ? 0 : chart.band),
+                         chart.plotHeight + (chart.vertical ? chart.band : 0))
             context.clip()
 
             var lines = chart.lines
@@ -215,8 +230,8 @@ Item {
                 context.fill()
             }
 
-            // identifiers at both ends of each line, written towards the inside and moved along
-            // the strength axis when they would cover one another
+            // identifiers past the newest end of each line, moved along the axis when they would
+            // cover one another
             var gap = Theme.paddingSmall
             var tags = chart.model.tags
             var placed = []
@@ -229,14 +244,13 @@ Item {
                 var box = { width: context.measureText(tag.text).width + gap, height: chart.fontSize * 1.1 }
                 if (chart.vertical) {
                     box.x = x - box.width / 2
-                    box.y = tag.end ? y - gap - box.height : y + gap
+                    box.y = y + gap + thick
                     box.x = Math.max(chart.plotX, Math.min(chart.width - box.width, box.x))
-                    // long names do not all fit side by side: further rows go towards the lines
-                    box = Logic.place(placed, box, false, chart.fontSize, chart.plotX, chart.width,
-                                      (tag.end ? -1 : 1) * (box.height + gap / 2), 4)
+                    // long names do not all fit side by side: a second row goes under the first
+                    box = Logic.place(placed, box, false, chart.fontSize, chart.plotX, chart.width, box.height + gap / 2, 2)
                 } else {
-                    box.x = tag.end ? x - gap - box.width : x + gap
-                    box.y = Math.max(chart.plotY, y - gap - box.height)
+                    box.x = Math.min(x + gap + thick, chart.width - box.width)
+                    box.y = Math.max(chart.plotY, y - box.height / 2)
                     box = Logic.avoid(placed, box, true, chart.fontSize * 0.6, chart.plotY, chart.plotY + chart.plotHeight)
                 }
                 box.track = tag.track

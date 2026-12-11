@@ -15,14 +15,16 @@ TestCase {
         property var ringNames: ["2G", "3G", "4G", "5G"]
         property real centre: 0.24
         property int buckets: 8
-        property real strengthMin: -140
-        property real strengthMax: -44
+        property real axisMin: -140
+        property real axisMax: -44
+        property real axisStep: 20
         property string connectedId: "517275-6"
         property string connectedType: "4G"
         property string connectedStrength: "-86 dBm"
         property string connectedQuality: "-11 dB"
         property string network: "Operator"
         property string address: "10.0.0.1"
+        property string latency: "23 ms"
     }
 
     Component {
@@ -57,6 +59,7 @@ TestCase {
         compare(find(cover, "name").text, "517275-6")
         compare(find(cover, "type").text, "4G  Operator")
         compare(find(cover, "address").text, "10.0.0.1")
+        compare(find(cover, "latency").text, "23 ms")
         fake.network = ""
         compare(find(cover, "type").text, "4G")
     }

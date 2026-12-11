@@ -6,7 +6,7 @@ use qmetaobject::prelude::*;
 use qmetaobject::{QPointer, QVariantList, QVariantMap};
 
 use super::view::{Chart, View};
-use crate::chart::{self, state, timeline};
+use crate::chart::{self, state, timeline, Metric};
 use crate::history::History;
 use crate::recorder::{self, Recorder};
 use crate::source::cell::OfonoSource;
@@ -49,9 +49,14 @@ pub struct MastModel {
     chartType: qt_property!(QString; NOTIFY view_changed),
     /// what the charts show: `cell` or `wifi`. everything is recorded whatever shows
     networkType: qt_property!(QString; NOTIFY view_changed),
-    /// ends of its strength scale, dBm
-    strengthMin: qt_property!(f64; NOTIFY view_changed),
-    strengthMax: qt_property!(f64; NOTIFY view_changed),
+    /// what the charts draw along their axis, `strength` or `quality`, and what gives the color
+    plotted: qt_property!(QString; NOTIFY view_changed),
+    colored: qt_property!(QString; NOTIFY view_changed),
+    /// ends of the axis, step between its marks, and their unit
+    axisMin: qt_property!(f64; NOTIFY view_changed),
+    axisMax: qt_property!(f64; NOTIFY view_changed),
+    axisStep: qt_property!(f64; NOTIFY view_changed),
+    axisUnit: qt_property!(QString; NOTIFY view_changed),
     /// radii separating the rings of its state chart, from the centre, and the names of the rings
     ringEdges: qt_property!(QVariantList; NOTIFY view_changed),
     ringNames: qt_property!(QVariantList; NOTIFY view_changed),
@@ -135,6 +140,7 @@ pub struct MastModel {
     /// what is selected in each network. the one of the network shown is in `view`
     selections: [Option<ApKey>; 2],
     kind: Network,
+    metric: Metric,
     view: View,
     shown: bool,
     /// what was last drawn, for the hit tests
@@ -148,8 +154,12 @@ impl Default for MastModel {
             base: Default::default(),
             chartType: QString::from("timeline"),
             networkType: QString::from(Network::Cell.id()),
-            strengthMin: Network::Cell.scale().0,
-            strengthMax: Network::Cell.scale().1,
+            plotted: QString::from(chart::PLOTTED.name()),
+            colored: QString::from(chart::PLOTTED.other().name()),
+            axisMin: chart::PLOTTED.axis(Network::Cell).0,
+            axisMax: chart::PLOTTED.axis(Network::Cell).1,
+            axisStep: chart::PLOTTED.axis(Network::Cell).2,
+            axisUnit: QString::from(chart::PLOTTED.axis(Network::Cell).3),
             ringEdges: ring_edges(Network::Cell),
             ringNames: ring_names(Network::Cell),
             view_changed: Default::default(),
@@ -201,6 +211,7 @@ impl Default for MastModel {
             asked: [false; 2],
             selections: [None; 2],
             kind: Network::Cell,
+            metric: chart::PLOTTED,
             view: View::default(),
             shown: true,
             drawn_lines: Vec::new(),
@@ -224,6 +235,16 @@ impl MastModel {
             Err(error) => error,
         };
         self.publish_error();
+    }
+
+    fn publish_axis(&mut self) {
+        let (min, max, step, unit) = self.metric.axis(self.kind);
+        self.plotted = QString::from(self.metric.name());
+        self.colored = QString::from(self.metric.other().name());
+        self.axisMin = min;
+        self.axisMax = max;
+        self.axisStep = step;
+        self.axisUnit = QString::from(unit);
     }
 
     fn publish_error(&mut self) {
@@ -254,7 +275,7 @@ impl MastModel {
         let (_, latest) = self.bounds();
         let (start, end) = self.view.window(latest);
         let selected = self.view.selected.and_then(|key| history.track(key));
-        let timeline = timeline::layout(history, start, end, self.view.length as usize);
+        let timeline = timeline::layout(history, self.metric, start, end, self.view.length as usize);
 
         self.lines = timeline
             .lines
@@ -317,7 +338,7 @@ impl MastModel {
     fn publish_state(&mut self) {
         let history = &self.histories[self.kind.index()];
         let selected = self.view.selected.and_then(|key| history.track(key));
-        let arcs = state::layout(history);
+        let arcs = state::layout(history, self.metric);
         self.arcs = arcs
             .iter()
             .map(|arc| {
@@ -326,7 +347,7 @@ impl MastModel {
                 insert(&mut map, "inner", arc.inner);
                 insert(&mut map, "outer", arc.outer);
                 insert(&mut map, "sweep", arc.sweep);
-                insert(&mut map, "bucket", chart::bucket(arc.quality));
+                insert(&mut map, "bucket", chart::bucket(arc.shade));
                 insert(&mut map, "connected", arc.connected);
                 insert(&mut map, "selected", Some(arc.track) == selected);
                 text(&mut map, "text", &arc.text);
@@ -472,7 +493,7 @@ impl MastModel {
         self.kind = kind;
         self.view.selected = self.selections[kind.index()];
         self.networkType = QString::from(kind.id());
-        (self.strengthMin, self.strengthMax) = kind.scale();
+        self.publish_axis();
         self.ringEdges = ring_edges(kind);
         self.ringNames = ring_names(kind);
         self.view_changed();
@@ -578,6 +599,9 @@ mod tests {
 
     fn model() -> MastModel {
         let mut model = MastModel::default();
+        // (tests place cells by their strength)
+        model.metric = Metric::Strength;
+        model.publish_axis();
         model.setViewSize(1000.0, 500.0);
         for step in 0..=20 {
             let mut now = snapshot(step as f64 * 5.0, vec![cell(1, true, -92.0), cell(2, false, -130.0)]);
@@ -599,7 +623,7 @@ mod tests {
     fn a_reading_fills_the_charts() {
         let model = model();
         assert_eq!(model.lines.len(), 2);
-        assert_eq!(model.tags.len(), 4);
+        assert_eq!(model.tags.len(), 2);
         assert_eq!(model.addressTags.len(), 1);
         assert_eq!(model.arcs.len(), 2);
         assert_eq!(model.arcTags.len(), 2);
@@ -735,7 +759,7 @@ mod tests {
         assert_eq!(model.networkType.to_string(), "cell");
         assert_eq!(model.arcs.len(), 2);
         assert_eq!(model.ringNames.len(), 4);
-        assert_eq!(model.strengthMin, -140.0);
+        assert_eq!(model.axisMin, -140.0);
 
         model.setNetworkType("wifi".into());
         assert_eq!(model.networkType.to_string(), "wifi");
@@ -745,7 +769,7 @@ mod tests {
         assert_eq!(model.connectedQuality.to_string(), "21 dB");
         assert_eq!(model.ringNames.len(), 3);
         assert_eq!(model.ringEdges.len(), 4);
-        assert_eq!((model.strengthMin, model.strengthMax), (-100.0, -30.0));
+        assert_eq!((model.axisMin, model.axisMax), (-100.0, -30.0));
         assert_eq!(field(&model.details[0], "label"), "Margin");
         // a cell reading does not change what shows
         model.receive(Network::Cell, Ok(snapshot(105.0, vec![cell(1, true, -92.0)])));
@@ -778,5 +802,26 @@ mod tests {
         model.setNetworkType("wifi".into());
         assert_eq!(model.detailsTitle.to_string(), "wifi8");
         assert_eq!(model.error.to_string(), "Wifi is off");
+    }
+
+    #[test]
+    fn quality_is_what_the_charts_draw() {
+        let mut model = MastModel::default();
+        model.setViewSize(1000.0, 500.0);
+        assert_eq!(model.plotted.to_string(), "quality");
+        assert_eq!(model.colored.to_string(), "strength");
+        assert_eq!((model.axisMin, model.axisMax, model.axisStep), (-20.0, -3.0, 5.0));
+        let mut without = cell(2, false, -100.0);
+        without.quality = None;
+        model.receive(Network::Cell, Ok(snapshot(0.0, vec![cell(1, true, -44.0), without])));
+        // the one without quality is not drawn, and is still in the details when selected
+        assert_eq!(model.arcs.len(), 1);
+        assert_eq!(field(&model.arcs[0], "sweep"), "0.5");
+        assert_eq!(field(&model.arcs[0], "bucket"), "7");
+        model.selectTrack(1);
+        assert_eq!(model.detailsTitle.to_string(), "PCI 2");
+        model.setNetworkType("wifi".into());
+        assert_eq!((model.axisMin, model.axisMax, model.axisStep), (5.0, 40.0, 10.0));
+        assert_eq!(model.axisUnit.to_string(), "dB");
     }
 }

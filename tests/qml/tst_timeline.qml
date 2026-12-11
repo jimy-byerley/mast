@@ -16,8 +16,9 @@ TestCase {
         property var timeTicks: []
         property bool following: true
         property int buckets: 8
-        property real strengthMin: -140
-        property real strengthMax: -44
+        property real axisMin: -140
+        property real axisMax: -44
+        property real axisStep: 20
         property var calls: []
         function record(call) { var all = calls; all.push(call); calls = all }
         function setViewSize(length, breadth) { record(["size", length, breadth]) }
@@ -26,6 +27,11 @@ TestCase {
         function follow() { record(["follow"]) }
         function selectLineAt(time, strength) { record(["select", time, strength]) }
         function selectTrack(track) { record(["track", track]) }
+    }
+
+    SignalSpy {
+        id: swipes
+        signalName: "swiped"
     }
 
     Component {
@@ -56,14 +62,14 @@ TestCase {
         compare(last("size")[2], chart.plotWidth)
         // newest at the bottom, above the marks of the strength axis. strongest on the right
         compare(chart.pixelY(0, 0), 0)
-        compare(chart.pixelY(1, 0), 800 - chart.strip)
+        compare(chart.pixelY(1, 0), 800 - chart.strip - chart.band)
         compare(chart.pixelX(0, 1), 400)
         chart.destroy()
         make(800, 400)
         verify(!chart.vertical)
         compare(last("size")[1], chart.plotWidth)
-        // newest on the right, strongest at the top
-        compare(chart.pixelX(1, 0), 800)
+        // newest on the right, before the identifiers. strongest at the top
+        compare(chart.pixelX(1, 0), 800 - chart.band)
         compare(chart.pixelY(0, 1), 0)
     }
 
@@ -113,6 +119,27 @@ TestCase {
         chart.press(200, 300)
         chart.slide(230, 300 - chart.plotHeight / 2)
         fuzzyCompare(last("pan")[1], -0.5, 1e-9)
+    }
+
+    function test_a_swipe_across_time_asks_for_the_other_chart() {
+        make(400, 800)
+        swipes.target = chart
+        swipes.clear()
+        var before = fake.calls.length
+        // across: time runs down
+        chart.press(100, 300)
+        chart.slide(200, 305)
+        chart.slide(350, 310)
+        chart.release(350, 310)
+        compare(swipes.count, 1)
+        // nothing moved, nothing selected
+        compare(fake.calls.length, before)
+        // along time it is a drag
+        chart.press(100, 300)
+        chart.slide(105, 500)
+        chart.release(105, 500)
+        compare(swipes.count, 1)
+        verify(last("pan") !== null)
     }
 
     function test_a_pinch_zooms_around_its_centre() {

@@ -24,3 +24,6 @@
 - 2026-12-10: the wide line of a connection went on to the reading after the phone had left, past its end dot; it showed with wifi readings a minute apart. the wide piece now ends at the last connected reading.
 - 2026-12-11: asked by the architect: wifi scans only on the refresh button or with a scan button on, as scanning costs power; a latency under the address; the legend behind a button, hidden at start.
 - 2026-12-11: latency checked in the emulator on its real network: 36 to 70 ms through the interface the internet goes through, nothing for the other interface. to check on the C2: that it follows wifi and mobile data as the route changes, and the cost of a connection every 30 s on mobile data.
+- 2026-12-11: asked by the architect: details in two columns; charts changed by a swipe across them, the button is gone; quality drawn along the axis and strength as the color, as a try; identifiers only past the newest end of the lines; on the cover the address goes under the chart with the latency; colors change over the middle half of the range only.
+- 2026-12-11: the identifiers past the end of the lines did not show: the canvas was clipped to the plot. the clip now includes their band.
+- 2026-12-11: to look at with real cells: `rsrq` is a whole number of dB, so quality lines are stairs; a wifi margin under 5 dB puts the line on the edge of the chart.

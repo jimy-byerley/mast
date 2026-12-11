@@ -2,8 +2,8 @@ import QtQuick 2.0
 import Sailfish.Silica 1.0
 import "../components"
 
-// the access point the phone is attached to, the address of the phone, and the state chart with
-// the strength and quality of that access point in its middle
+// the access point the phone is attached to, the state chart with the strength and quality of
+// that access point in its middle, the address of the phone and its latency
 CoverBackground {
     id: cover
 
@@ -44,16 +44,6 @@ CoverBackground {
             font.pixelSize: Theme.fontSizeExtraSmall
             truncationMode: TruncationMode.Fade
         }
-        Label {
-            objectName: "address"
-            width: parent.width
-            horizontalAlignment: Text.AlignHCenter
-            visible: text !== ""
-            text: cover.model ? cover.model.address : ""
-            color: Theme.secondaryColor
-            font.pixelSize: Theme.fontSizeExtraSmall
-            truncationMode: TruncationMode.Fade
-        }
     }
 
     StateChart {
@@ -63,7 +53,7 @@ CoverBackground {
             topMargin: Theme.paddingMedium
             horizontalCenter: parent.horizontalCenter
         }
-        width: Math.max(0, Math.min(parent.width - 2 * Theme.paddingMedium, parent.height - y - Theme.paddingLarge))
+        width: Math.max(0, Math.min(parent.width - 2 * Theme.paddingMedium, parent.height - y - foot.height - 2 * Theme.paddingMedium))
         height: width
         model: cover.model
         showTags: false
@@ -94,6 +84,37 @@ CoverBackground {
                 font.pixelSize: Theme.fontSizeExtraSmall
                 fontSizeMode: Text.HorizontalFit
             }
+        }
+    }
+
+    // address of the phone on the network, and time to reach the internet through it
+    Column {
+        id: foot
+        anchors {
+            top: ring.bottom
+            topMargin: Theme.paddingSmall
+        }
+        x: Theme.paddingMedium
+        width: parent.width - 2 * x
+
+        Label {
+            objectName: "address"
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            visible: text !== ""
+            text: cover.model ? cover.model.address : ""
+            color: Theme.secondaryColor
+            font.pixelSize: Theme.fontSizeExtraSmall
+            truncationMode: TruncationMode.Fade
+        }
+        Label {
+            objectName: "latency"
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            visible: text !== ""
+            text: cover.model ? cover.model.latency : ""
+            color: Theme.secondaryColor
+            font.pixelSize: Theme.fontSizeExtraSmall
         }
     }
 }

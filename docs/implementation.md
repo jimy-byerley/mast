@@ -34,7 +34,8 @@ choices marked *(to confirm)* were made during the implementation and are listed
 - cell quality goes from 0 to 1: in 4G from `rsrq`, -3 dB being the best and -20 dB the worst; in 2G and 3G from `bitErrorRate` (0 best, 7 worst). without a value the line is grey *(to confirm)*
 - wifi strength is in dBm on a scale fixed from -100 to -30: the `Strength` of ConnMan (0 to 100) minus 120
 - wifi quality is an estimate, as ConnMan measures none: the margin of the access point above the strongest other one on an overlapping channel (2.4 GHz channels less than 5 apart, same channel in the other bands), or above -95 dBm when it is alone. 5 dB is the worst, 40 dB the best *(to confirm)*
-- the color scale has 8 steps from the normal color of the theme (worst) to its accent color (best)
+- the charts draw quality along their axis (length of the arcs, place of the lines) and strength gives the color: `PLOTTED` in `src/chart/mod.rs` swaps them back *(a try, to confirm)*. the axis is in dB: `rsrq` from -20 to -3 for cells (the bit error rate of 2G and 3G is put on it), the margin from 5 to 40 for wifi. an access point without quality has no line and no arc; it is still in the history
+- the color scale has 8 steps from the normal color of the theme (worst) to its accent color (best). the colors change over the middle half of the range only (25% to 75%), for more contrast: all is the worst color under it and the best one above
 
 ## history
 
@@ -50,7 +51,7 @@ choices marked *(to confirm)* were made during the implementation and are listed
 - dragging along time moves the window. it follows the newest point again when dragged back to it, or with the button that shows when it does not
 - a line is cut in pieces of one color and one width; points falling on the same pixel are merged
 - the line of the connected cell is 5 times wider, from the first reading the phone was attached at to the last one, with a round dot at both
-- identifiers are at both ends of what shows of each run, and moved along the strength axis when they would cover one another. in portrait, when a row is full they go on further rows, up to 4
+- identifiers are only at the newest end of what shows of each run, past its last point: under it in portrait, at its right in landscape, in a band kept free between the lines and the edge. they are moved along the axis when they would cover one another; in portrait a second row is used when the first is full
 - an address label is put where the address of the phone changed, on the line connected at that time
 - state chart: rings 2G to 5G from the centre, named beside the line the arcs start from, arcs start at the bottom and go clockwise, a full turn being the top of the strength scale. the connected cell takes the whole width of its ring, the others half of it *(to confirm)*
 - a tap selects the cell whose identifier is under the finger, else the nearest line within 40 pixels, or the shortest arc under the finger. identifiers are drawn on the canvas: their places are kept at each painting to answer taps. a tap elsewhere, or the cross in the details, goes back to the connected cell
@@ -58,13 +59,15 @@ choices marked *(to confirm)* were made during the implementation and are listed
 - the legend is hidden until asked with its button. it (`Legend.qml`) sits where lines and arcs seldom go: the strong side of the timeline (the middle of it in landscape, away from the identifiers), the lower right of the state chart
 - the state chart has strength marks around it, one every 10 dBm and a number every 20; identifiers are further out
 - the theme has no color for a selection, so one is made: vivid, with the hue opposite to the accent. what is selected has no outline: its quality scale goes to the selection color instead of the accent, and starts from a light tint of it (35%) instead of the normal color, so that a selected cell of poor quality still shows. its identifier is written in the selection color
-- the button changing the chart shows the other chart, with icons of the app (`qml/icons/`)
+- a swipe across the chart shows the other chart: across time on the timeline (sideways in portrait, up or down in landscape), any way on the state chart. there is no button for it
 
 ## details
 
-- the address of the phone on the network is the first line, whatever cell is selected. it is also on the cover, under the identifier of the connected cell, its technology and the operator
+- the details are in two columns. a value is on the line of its name when both fit in the column, under it otherwise; one still too long is cut, and whole in the title of its description
+- the address of the phone on the network is the first value, whatever cell is selected, and the latency the second
+- the cover has the identifier of the connected cell, its technology and the operator above the chart; the address and the latency under it
 - the cover also has the strength of the connected cell and its quality as the modem gives it (`rsrq`, or the bit error rate in 2G and 3G; the margin for wifi), in the middle of the chart as on the cover of saillight: the rings are squeezed around a bigger centre there (`hole` of `StateChart.qml`). arcs have no outline on the cover. the cover shows the network type chosen in the app
-- latency is under the address: the time a TCP connection to 8.8.8.8 port 53 takes to open (`src/source/latency.rs`), as an app cannot send a ping. measured at a reading when the last measure is older than 30 s. it only shows for the network the internet goes through: the one whose address the system picks to reach 8.8.8.8. it is not recorded over time
+- latency is beside the address: the time a TCP connection to 8.8.8.8 port 53 takes to open (`src/source/latency.rs`), as an app cannot send a ping. measured at a reading when the last measure is older than 30 s. it only shows for the network the internet goes through: the one whose address the system picks to reach 8.8.8.8. it is not recorded over time
 - every value oFono or ConnMan gives, with a name, a unit and a description (`describe` in `src/source/cell.rs` and `wifi.rs`). derived values are added where they help: station and sector of a cell id, band of a 4G channel, distance of a timing advance
 - a tap on a value shows its description over the page until the next tap
 

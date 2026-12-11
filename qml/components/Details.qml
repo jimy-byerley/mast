@@ -12,8 +12,9 @@ SilicaFlickable {
     // a metric was tapped: its name and what it means
     signal described(string label, string description)
 
+    // the value is given with the name: it may be cut where it shows
     function describe(index) {
-        described(rows[index].label, rows[index].description)
+        described(rows[index].label + "  " + rows[index].value, rows[index].description)
     }
 
     clip: true
@@ -62,109 +63,43 @@ SilicaFlickable {
             }
         }
 
-        // address of the phone on the network, whatever is selected
-        Item {
+        // two columns, as most values are short. a long one is cut: it is whole in its description
+        Grid {
             width: parent.width
-            height: Theme.itemSizeExtraSmall * 0.75
-            visible: root.model ? root.model.address !== "" : false
+            columns: 2
 
-            Label {
-                id: addressName
-                anchors {
-                    left: parent.left
-                    leftMargin: Theme.horizontalPageMargin
-                    verticalCenter: parent.verticalCenter
-                }
-                text: "Address"
-                color: Theme.secondaryHighlightColor
-                font.pixelSize: Theme.fontSizeSmall
+            // address of the phone on the network, whatever is selected
+            DetailCell {
+                width: column.width / 2
+                visible: root.model ? root.model.address !== "" : false
+                accent: true
+                label: "Address"
+                value: root.model ? root.model.address : ""
+                valueName: "address"
+                onClicked: root.described("Address " + value, "Address of the phone on this network.")
             }
-            Label {
-                objectName: "address"
-                anchors {
-                    left: addressName.right
-                    leftMargin: Theme.paddingMedium
-                    right: parent.right
-                    rightMargin: Theme.horizontalPageMargin
-                    verticalCenter: parent.verticalCenter
-                }
-                horizontalAlignment: Text.AlignRight
-                text: root.model ? root.model.address : ""
-                color: Theme.highlightColor
-                font.pixelSize: Theme.fontSizeSmall
-                truncationMode: TruncationMode.Fade
+            // time to reach the internet through the network
+            DetailCell {
+                width: column.width / 2
+                visible: root.model ? root.model.latency !== "" : false
+                accent: true
+                label: "Latency"
+                value: root.model ? root.model.latency : ""
+                valueName: "latency"
+                onClicked: root.described("Latency", "Time for a packet to go to the internet and come back through this network: "
+                                          + "the time a connection to a public DNS server (8.8.8.8) takes to open, measured every 30 seconds at most. "
+                                          + "Under 50 ms is good, above 150 ms calls and games suffer. "
+                                          + "It only shows for the network the internet is reached through.")
             }
-        }
 
-        // time to reach the internet through the network
-        BackgroundItem {
-            width: parent.width
-            height: Theme.itemSizeExtraSmall * 0.75
-            visible: root.model ? root.model.latency !== "" : false
-            onClicked: root.described("Latency", "Time for a packet to go to the internet and come back through this network: "
-                                      + "the time a connection to a public DNS server (8.8.8.8) takes to open, measured every 30 seconds at most. "
-                                      + "Under 50 ms is good, above 150 ms calls and games suffer. "
-                                      + "It only shows for the network the internet is reached through.")
+            Repeater {
+                model: root.rows
 
-            Label {
-                id: latencyName
-                anchors {
-                    left: parent.left
-                    leftMargin: Theme.horizontalPageMargin
-                    verticalCenter: parent.verticalCenter
-                }
-                text: "Latency"
-                color: Theme.secondaryHighlightColor
-                font.pixelSize: Theme.fontSizeSmall
-            }
-            Label {
-                objectName: "latency"
-                anchors {
-                    left: latencyName.right
-                    leftMargin: Theme.paddingMedium
-                    right: parent.right
-                    rightMargin: Theme.horizontalPageMargin
-                    verticalCenter: parent.verticalCenter
-                }
-                horizontalAlignment: Text.AlignRight
-                text: root.model ? root.model.latency : ""
-                color: Theme.highlightColor
-                font.pixelSize: Theme.fontSizeSmall
-            }
-        }
-
-        Repeater {
-            model: root.rows
-
-            BackgroundItem {
-                width: column.width
-                height: Theme.itemSizeExtraSmall * 0.75
-                onClicked: root.describe(index)
-
-                Label {
-                    id: name
-                    anchors {
-                        left: parent.left
-                        leftMargin: Theme.horizontalPageMargin
-                        verticalCenter: parent.verticalCenter
-                    }
-                    text: modelData.label
-                    color: Theme.secondaryColor
-                    font.pixelSize: Theme.fontSizeSmall
-                }
-                Label {
-                    anchors {
-                        left: name.right
-                        leftMargin: Theme.paddingMedium
-                        right: parent.right
-                        rightMargin: Theme.horizontalPageMargin
-                        verticalCenter: parent.verticalCenter
-                    }
-                    horizontalAlignment: Text.AlignRight
-                    text: modelData.value
-                    color: highlighted ? Theme.highlightColor : Theme.primaryColor
-                    font.pixelSize: Theme.fontSizeSmall
-                    truncationMode: TruncationMode.Fade
+                DetailCell {
+                    width: column.width / 2
+                    label: modelData.label
+                    value: modelData.value
+                    onClicked: root.describe(index)
                 }
             }
         }

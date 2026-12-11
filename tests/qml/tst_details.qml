@@ -1,5 +1,6 @@
 import QtQuick 2.0
 import QtTest 1.0
+import Sailfish.Silica 1.0
 import "../../qml/components"
 
 TestCase {
@@ -58,7 +59,7 @@ TestCase {
     function test_a_tapped_metric_is_described() {
         details.describe(1)
         compare(spy.count, 1)
-        compare(spy.signalArguments[0][0], "RSRQ")
+        compare(spy.signalArguments[0][0], "RSRQ  -12 dB")
         compare(spy.signalArguments[0][1], "quality")
     }
 
@@ -86,6 +87,23 @@ TestCase {
         fake.address = ""
         verify(!address.parent.visible)
         fake.address = "10.0.0.1"
+    }
+
+    function test_a_value_is_beside_its_name_when_both_fit() {
+        var address = find(details.contentItem, "address")
+        // (the texts of a BackgroundItem are in an item of its own)
+        var cell = address.parent
+        while (cell.inline === undefined)
+            cell = cell.parent
+        cell.width = 2000
+        verify(cell.inline)
+        verify(address.x > Theme.horizontalPageMargin)
+        compare(address.y, 0)
+        // not enough room: under its name
+        cell.width = 100
+        verify(!cell.inline)
+        compare(address.x, Theme.horizontalPageMargin)
+        verify(address.y > 0)
     }
 
     function test_the_selection_can_be_cleared() {

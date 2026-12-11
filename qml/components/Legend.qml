@@ -5,8 +5,11 @@ import Sailfish.Silica 1.0
 Column {
     id: legend
 
-    // number of colors of the quality scale
+    // number of colors of the scale
     property int buckets: 8
+    // what gives the color, and what is drawn: `strength` or `quality`
+    property string colored: "strength"
+    property string plotted: "quality"
     // for the state chart: arcs instead of lines
     property bool arcs: false
 
@@ -15,7 +18,7 @@ Column {
     readonly property real sample: Theme.fontSizeTiny * 2.2
     readonly property real thin: Math.max(2, Theme.paddingSmall / 3)
 
-    // color of a step of the quality scale
+    // color of a step of the scale
     function step(index) {
         var ratio = buckets > 1 ? index / (buckets - 1) : 1
         return Qt.rgba(worst.r + (best.r - worst.r) * ratio, worst.g + (best.g - worst.g) * ratio,
@@ -25,7 +28,7 @@ Column {
     spacing: Theme.paddingSmall / 2
 
     Label {
-        text: "quality"
+        text: legend.colored
         color: Theme.secondaryColor
         font.pixelSize: Theme.fontSizeTiny
     }
@@ -45,13 +48,13 @@ Column {
         height: low.height
         Label {
             id: low
-            text: "poor"
+            text: legend.colored === "strength" ? "weak" : "poor"
             color: Theme.secondaryColor
             font.pixelSize: Theme.fontSizeTiny
         }
         Label {
             anchors.right: parent.right
-            text: "good"
+            text: legend.colored === "strength" ? "strong" : "good"
             color: Theme.secondaryColor
             font.pixelSize: Theme.fontSizeTiny
         }
@@ -84,7 +87,7 @@ Column {
         }
     }
     Label {
-        text: legend.arcs ? "length: strength" : ""
+        text: legend.arcs ? "length: " + legend.plotted : ""
         visible: text !== ""
         color: Theme.secondaryColor
         font.pixelSize: Theme.fontSizeTiny

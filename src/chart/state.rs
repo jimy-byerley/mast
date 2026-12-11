@@ -4,6 +4,7 @@
 
 use std::f64::consts::TAU;
 
+use super::Metric;
 use crate::history::History;
 
 /// radius of the empty disc in the middle
@@ -27,7 +28,8 @@ pub struct Arc {
     pub outer: f64,
     /// length of the arc from the bottom, clockwise, in turns
     pub sweep: f64,
-    pub quality: Option<f64>,
+    /// what gives its color, 0 to 1
+    pub shade: Option<f64>,
     pub connected: bool,
     pub text: String,
 }
@@ -43,8 +45,9 @@ pub struct Tag {
     pub tip_radius: f64,
 }
 
-/// the access points of the newest snapshot
-pub fn layout(history: &History) -> Vec<Arc> {
+/// the access points of the newest snapshot: `metric` gives the length of their arcs.
+/// one without it has no arc
+pub fn layout(history: &History, metric: Metric) -> Vec<Arc> {
     let mut arcs: Vec<Arc> = history
         .tracks
         .iter()
@@ -60,8 +63,8 @@ pub fn layout(history: &History) -> Vec<Arc> {
                 ring,
                 inner: inner + margin,
                 outer: outer - margin,
-                sweep: history.kind.strength_fraction(strength),
-                quality: track.last.quality,
+                sweep: metric.of(history.kind, strength, track.last.quality)?,
+                shade: metric.other().of(history.kind, strength, track.last.quality),
                 connected: track.last.connected,
                 text: track.id().to_owned(),
             })
@@ -159,7 +162,7 @@ mod tests {
 
     #[test]
     fn only_what_is_seen_now_has_an_arc() {
-        let arcs = layout(&sample());
+        let arcs = layout(&sample(), Metric::Strength);
         assert_eq!(arcs.len(), 2);
         // longest first
         assert!(close(arcs[0].sweep, 0.75));
@@ -170,7 +173,7 @@ mod tests {
 
     #[test]
     fn the_connected_arc_takes_its_whole_ring() {
-        let arcs = layout(&sample());
+        let arcs = layout(&sample(), Metric::Strength);
         let (inner, outer) = ring_radii(2, RINGS);
         assert!(arcs[1].connected);
         assert!(close(arcs[1].inner, inner) && close(arcs[1].outer, outer));
@@ -187,7 +190,7 @@ mod tests {
 
     #[test]
     fn the_shortest_arc_under_the_point_is_hit() {
-        let arcs = layout(&sample());
+        let arcs = layout(&sample(), Metric::Strength);
         let radius = (ring_radii(2, RINGS).0 + ring_radii(2, RINGS).1) / 2.0;
         // left of the chart: a quarter turn after the bottom, both arcs pass there
         assert_eq!(hit(&arcs, RINGS, -radius * 0.95, radius * 0.3), Some(1));
@@ -202,7 +205,7 @@ mod tests {
 
     #[test]
     fn identifiers_point_to_the_end_of_their_arc() {
-        let arcs = layout(&sample());
+        let arcs = layout(&sample(), Metric::Strength);
         let tags = tags(&arcs, 0.05);
         assert_eq!(tags.len(), 2);
         let short = tags.iter().find(|tag| tag.arc == 1).unwrap();
@@ -218,7 +221,7 @@ mod tests {
             0.0,
             (0..5).map(|code| cell(code, code == 0, -90.0 - code as f64 * 0.1)).collect(),
         ));
-        let arcs = layout(&history);
+        let arcs = layout(&history, Metric::Strength);
         let gap = 0.06;
         let tags = tags(&arcs, gap);
         let mut turns: Vec<f64> = tags.iter().map(|tag| (tag.turn - START).rem_euclid(1.0)).collect();

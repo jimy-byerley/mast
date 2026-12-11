@@ -186,8 +186,8 @@ pub fn describe(key: &str) -> (&'static str, &'static str) {
     match key {
         "band" => ("Band", "Frequency band of the access point: 2.4 GHz goes further and through walls, 5 GHz and 6 GHz are faster and less crowded."),
         "connected" => ("Connected", "Whether the phone is using this access point."),
-        "strength" => ("Strength", "Power received from this access point, the value drawn on the charts. Above -50 dBm is excellent, -70 dBm is enough for most uses, under -80 dBm the connection becomes unreliable."),
-        "margin" => ("Margin", "Estimated quality, the value giving the color on the charts: how far this access point is above the strongest other one on an overlapping channel, or above the usual noise (-95 dBm) when it is alone. Under 10 dB the connection suffers, above 25 dB it is comfortable. The system gives no measured quality for wifi."),
+        "strength" => ("Strength", "Power received from this access point, the value giving the color on the charts. Above -50 dBm is excellent, -70 dBm is enough for most uses, under -80 dBm the connection becomes unreliable."),
+        "margin" => ("Margin", "Estimated quality, the value drawn on the charts: how far this access point is above the strongest other one on an overlapping channel, or above the usual noise (-95 dBm) when it is alone. Under 10 dB the connection suffers, above 25 dB it is comfortable. The system gives no measured quality for wifi."),
         "channel" => ("Channel", "Radio channel of the access point and its frequency. In 2.4 GHz only channels 1, 6 and 11 do not overlap."),
         "sharing" => ("Others on the channel", "Number of other networks received on the same or an overlapping channel. They share the air time with this one."),
         "bssid" => ("BSSID", "Hardware address of the access point. Several access points can serve the same network name; only the one the phone would use is shown."),

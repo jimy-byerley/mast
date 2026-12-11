@@ -2,7 +2,8 @@ import QtQuick 2.0
 import Sailfish.Silica 1.0
 import "../components"
 
-// network type and chart type buttons, the chart, details of the selected access point
+// network type buttons, the chart (a swipe across it shows the other one), details of the
+// selected access point
 Page {
     id: page
 
@@ -48,8 +49,8 @@ Page {
         id: legendButton
         objectName: "legend"
         anchors {
-            right: scanButton.visible ? scanButton.left : chartButton.left
-            rightMargin: Theme.paddingMedium
+            right: scanButton.visible ? scanButton.left : parent.right
+            rightMargin: scanButton.visible ? Theme.paddingMedium : Theme.horizontalPageMargin
             verticalCenter: bar.verticalCenter
         }
         icon.source: "image://theme/icon-m-question"
@@ -77,8 +78,8 @@ Page {
         id: refreshButton
         objectName: "refresh"
         anchors {
-            right: chartButton.left
-            rightMargin: Theme.paddingMedium
+            right: parent.right
+            rightMargin: Theme.horizontalPageMargin
             verticalCenter: bar.verticalCenter
         }
         visible: page.network === "wifi"
@@ -92,21 +93,6 @@ Page {
             running: refreshButton.visible && !refreshButton.enabled
         }
     }
-    // the other chart
-    IconButton {
-        id: chartButton
-        objectName: "chartType"
-        anchors {
-            right: parent.right
-            rightMargin: Theme.horizontalPageMargin
-            verticalCenter: bar.verticalCenter
-        }
-        icon.source: Qt.resolvedUrl(page.timeline ? "../icons/state.svg" : "../icons/timeline.svg")
-        icon.sourceSize.width: Theme.iconSizeMedium
-        icon.sourceSize.height: Theme.iconSizeMedium
-        onClicked: page.model.setChartType(page.timeline ? "state" : "timeline")
-    }
-
     Item {
         id: block
         y: bar.height
@@ -121,12 +107,14 @@ Page {
             }
             model: page.model
             visible: page.timeline
+            onSwiped: page.model.setChartType("state")
         }
         StateChart {
             id: stateChart
             anchors.fill: parent
             model: page.model
             visible: !page.timeline
+            onSwiped: page.model.setChartType("timeline")
         }
         // where lines and arcs seldom go: the strong side of the timeline, and the lower right of
         // the state chart, which only arcs longer than three quarters of a turn reach
@@ -141,6 +129,8 @@ Page {
                                                        stateChart.radius * 0.8))
             buckets: page.model ? page.model.buckets : 8
             arcs: !page.timeline
+            colored: page.model ? page.model.colored : "strength"
+            plotted: page.model ? page.model.plotted : "quality"
             visible: page.legendShown && !page.empty
         }
         Label {

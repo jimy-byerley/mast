@@ -1,6 +1,6 @@
 Name:       mast
 Summary:    Cell, wifi and bluetooth signal monitor
-Version:    0.1.0
+Version:    0.2.0
 Release:    1
 License:    LicenseRef-TBD
 URL:        https://github.com/jimy-byerley/mast
