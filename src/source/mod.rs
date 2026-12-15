@@ -52,7 +52,7 @@ impl Network {
     /// `rsrq` for cells (2G and 3G have a bit error rate, put on the same scale), margin for wifi
     pub fn quality_scale(self) -> (f64, f64) {
         match self {
-            Network::Cell => (-20.0, -3.0),
+            Network::Cell => (-25.0, -3.0),
             Network::Wifi => (5.0, 40.0),
         }
     }
@@ -141,6 +141,8 @@ pub struct Reading {
     pub strength: Option<f64>,
     /// 0 (worst) to 1 (best)
     pub quality: Option<f64>,
+    /// what it emits on, MHz
+    pub frequency: Option<f64>,
     /// identifier always available, eg. `PCI 106`
     pub label: String,
     /// identifier from its full identity, only known for a cell the phone is or was attached to
@@ -159,7 +161,8 @@ pub struct Snapshot {
     pub address: Option<String>,
     /// name of the operator
     pub network: Option<String>,
-    /// time to reach the internet through this network, milliseconds
+    /// time to reach the internet through this network, milliseconds. infinite when nothing
+    /// answers, none when the internet is not reached through this network
     pub latency: Option<f64>,
 }
 

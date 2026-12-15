@@ -28,7 +28,7 @@ fn routed(local: IpAddr) -> bool {
 }
 
 /// milliseconds to reach the internet from this address of the phone. nothing when the internet
-/// is reached through another network, or not at all
+/// is reached through another network, infinite when it is through this one and nothing answers
 pub fn measure(local: IpAddr) -> Option<f64> {
     if !routed(local) {
         return None;
@@ -38,7 +38,7 @@ pub fn measure(local: IpAddr) -> Option<f64> {
         Ok(_) => {}
         // a refusal came back from the server as well
         Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {}
-        Err(_) => return None,
+        Err(_) => return Some(f64::INFINITY),
     }
     Some(started.elapsed().as_secs_f64() * 1000.0)
 }

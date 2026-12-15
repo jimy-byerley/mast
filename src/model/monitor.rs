@@ -36,6 +36,27 @@ fn ring_edges(kind: Network) -> QVariantList {
         .collect()
 }
 
+fn axis_marks(metric: Metric, kind: Network) -> QVariantList {
+    metric
+        .marks(kind)
+        .iter()
+        .map(|mark| {
+            let mut map = QVariantMap::default();
+            insert(&mut map, "position", mark.position);
+            text(&mut map, "text", mark.text.as_deref().unwrap_or(""));
+            QVariant::from(map)
+        })
+        .collect()
+}
+
+fn latency_text(latency: f64) -> String {
+    if latency.is_finite() {
+        format!("{latency:.0} ms")
+    } else {
+        "no reply".to_owned()
+    }
+}
+
 fn ring_names(kind: Network) -> QVariantList {
     kind.rings().iter().map(|tech| QVariant::from(QString::from(tech.name()))).collect()
 }
@@ -49,14 +70,11 @@ pub struct MastModel {
     chartType: qt_property!(QString; NOTIFY view_changed),
     /// what the charts show: `cell` or `wifi`. everything is recorded whatever shows
     networkType: qt_property!(QString; NOTIFY view_changed),
-    /// what the charts draw along their axis, `strength` or `quality`, and what gives the color
+    /// what the charts draw along their axis, `quality` or `channel`, and what gives the color
     plotted: qt_property!(QString; NOTIFY view_changed),
     colored: qt_property!(QString; NOTIFY view_changed),
-    /// ends of the axis, step between its marks, and their unit
-    axisMin: qt_property!(f64; NOTIFY view_changed),
-    axisMax: qt_property!(f64; NOTIFY view_changed),
-    axisStep: qt_property!(f64; NOTIFY view_changed),
-    axisUnit: qt_property!(QString; NOTIFY view_changed),
+    /// marks of the axis `{position, text}`, the text empty for a mark without a number
+    axisMarks: qt_property!(QVariantList; NOTIFY view_changed),
     /// radii separating the rings of its state chart, from the centre, and the names of the rings
     ringEdges: qt_property!(QVariantList; NOTIFY view_changed),
     ringNames: qt_property!(QVariantList; NOTIFY view_changed),
@@ -91,8 +109,8 @@ pub struct MastModel {
     network: qt_property!(QString; NOTIFY state_changed),
     /// address of the phone on the network, empty when it has none
     address: qt_property!(QString; NOTIFY state_changed),
-    /// time to reach the internet through the network, eg. `23 ms`. empty when the internet is
-    /// not reached through it
+    /// time to reach the internet through the network, eg. `23 ms`, or `no reply`. empty when the
+    /// internet is not reached through it
     latency: qt_property!(QString; NOTIFY state_changed),
     state_changed: qt_signal!(),
 
@@ -120,6 +138,7 @@ pub struct MastModel {
     start: qt_method!(fn(&mut self)),
     setChartType: qt_method!(fn(&mut self, chart: QString)),
     setNetworkType: qt_method!(fn(&mut self, network: QString)),
+    setPlotted: qt_method!(fn(&mut self, plotted: QString)),
     refresh: qt_method!(fn(&mut self)),
     setScanning: qt_method!(fn(&mut self, scanning: bool)),
     setViewSize: qt_method!(fn(&mut self, length: f64, breadth: f64)),
@@ -152,14 +171,11 @@ impl Default for MastModel {
     fn default() -> Self {
         MastModel {
             base: Default::default(),
-            chartType: QString::from("timeline"),
+            chartType: QString::from("state"),
             networkType: QString::from(Network::Cell.id()),
             plotted: QString::from(chart::PLOTTED.name()),
             colored: QString::from(chart::PLOTTED.other().name()),
-            axisMin: chart::PLOTTED.axis(Network::Cell).0,
-            axisMax: chart::PLOTTED.axis(Network::Cell).1,
-            axisStep: chart::PLOTTED.axis(Network::Cell).2,
-            axisUnit: QString::from(chart::PLOTTED.axis(Network::Cell).3),
+            axisMarks: axis_marks(chart::PLOTTED, Network::Cell),
             ringEdges: ring_edges(Network::Cell),
             ringNames: ring_names(Network::Cell),
             view_changed: Default::default(),
@@ -194,6 +210,7 @@ impl Default for MastModel {
             start: Default::default(),
             setChartType: Default::default(),
             setNetworkType: Default::default(),
+            setPlotted: Default::default(),
             refresh: Default::default(),
             setScanning: Default::default(),
             setViewSize: Default::default(),
@@ -238,13 +255,9 @@ impl MastModel {
     }
 
     fn publish_axis(&mut self) {
-        let (min, max, step, unit) = self.metric.axis(self.kind);
         self.plotted = QString::from(self.metric.name());
         self.colored = QString::from(self.metric.other().name());
-        self.axisMin = min;
-        self.axisMax = max;
-        self.axisStep = step;
-        self.axisUnit = QString::from(unit);
+        self.axisMarks = axis_marks(self.metric, self.kind);
     }
 
     fn publish_error(&mut self) {
@@ -382,7 +395,7 @@ impl MastModel {
         });
         self.connectedQuality = QString::from(quality.as_deref().unwrap_or(""));
         self.address = QString::from(history.address.as_deref().unwrap_or(""));
-        self.latency = QString::from(history.latency.map(|latency| format!("{latency:.0} ms")).unwrap_or_default().as_str());
+        self.latency = QString::from(history.latency.map(latency_text).unwrap_or_default().as_str());
         self.network = QString::from(history.network.as_deref().unwrap_or(""));
         self.drawn_arcs = arcs;
         self.state_changed();
@@ -499,6 +512,15 @@ impl MastModel {
         self.view_changed();
         self.publish();
         self.publish_error();
+    }
+
+    /// draw something else along the axis of the charts: `quality` or `channel`
+    fn setPlotted(&mut self, plotted: QString) {
+        let Some(metric) = Metric::from_name(&plotted.to_string()).filter(|metric| *metric != self.metric) else { return };
+        self.metric = metric;
+        self.publish_axis();
+        self.view_changed();
+        self.publish();
     }
 
     /// scan wifi at every reading, or only when asked. a scan costs power
@@ -736,10 +758,12 @@ mod tests {
     #[test]
     fn the_chart_type_changes() {
         let mut model = model();
-        model.setChartType(QString::from("state"));
+        // the state chart shows first
         assert_eq!(model.chartType.to_string(), "state");
         model.setChartType(QString::from("timeline"));
         assert_eq!(model.chartType.to_string(), "timeline");
+        model.setChartType(QString::from("state"));
+        assert_eq!(model.chartType.to_string(), "state");
     }
 
     fn access_point(code: i64, connected: bool, strength: f64) -> crate::source::Reading {
@@ -759,7 +783,7 @@ mod tests {
         assert_eq!(model.networkType.to_string(), "cell");
         assert_eq!(model.arcs.len(), 2);
         assert_eq!(model.ringNames.len(), 4);
-        assert_eq!(model.axisMin, -140.0);
+        assert_eq!(field(&model.axisMarks[0], "text"), "-140");
 
         model.setNetworkType("wifi".into());
         assert_eq!(model.networkType.to_string(), "wifi");
@@ -769,7 +793,7 @@ mod tests {
         assert_eq!(model.connectedQuality.to_string(), "21 dB");
         assert_eq!(model.ringNames.len(), 3);
         assert_eq!(model.ringEdges.len(), 4);
-        assert_eq!((model.axisMin, model.axisMax), (-100.0, -30.0));
+        assert_eq!(field(&model.axisMarks[0], "text"), "-100");
         assert_eq!(field(&model.details[0], "label"), "Margin");
         // a cell reading does not change what shows
         model.receive(Network::Cell, Ok(snapshot(105.0, vec![cell(1, true, -92.0)])));
@@ -810,7 +834,7 @@ mod tests {
         model.setViewSize(1000.0, 500.0);
         assert_eq!(model.plotted.to_string(), "quality");
         assert_eq!(model.colored.to_string(), "strength");
-        assert_eq!((model.axisMin, model.axisMax, model.axisStep), (-20.0, -3.0, 5.0));
+        assert_eq!(field(&model.axisMarks[0], "text"), "-25");
         let mut without = cell(2, false, -100.0);
         without.quality = None;
         model.receive(Network::Cell, Ok(snapshot(0.0, vec![cell(1, true, -44.0), without])));
@@ -821,7 +845,43 @@ mod tests {
         model.selectTrack(1);
         assert_eq!(model.detailsTitle.to_string(), "PCI 2");
         model.setNetworkType("wifi".into());
-        assert_eq!((model.axisMin, model.axisMax, model.axisStep), (5.0, 40.0, 10.0));
-        assert_eq!(model.axisUnit.to_string(), "dB");
+        assert_eq!(field(&model.axisMarks[1], "text"), "10");
+    }
+
+    #[test]
+    fn the_channel_can_be_drawn_instead_of_the_quality() {
+        let mut model = MastModel::default();
+        model.setViewSize(1000.0, 500.0);
+        let mut low = cell(1, true, -44.0);
+        low.frequency = Some(796.0);
+        let mut high = cell(2, false, -100.0);
+        high.frequency = Some(2650.0);
+        high.quality = None;
+        model.receive(Network::Cell, Ok(snapshot(0.0, vec![low, high])));
+        assert_eq!(model.arcs.len(), 1);
+
+        model.setPlotted("channel".into());
+        assert_eq!(model.plotted.to_string(), "channel");
+        assert_eq!(model.colored.to_string(), "strength");
+        assert_eq!(field(&model.axisMarks[0], "text"), "700");
+        // both have a channel; the higher one has the longer arc, strength still gives the color
+        assert_eq!(model.arcs.len(), 2);
+        assert_eq!(field(&model.arcs[0], "text"), "PCI 2");
+        assert_eq!(field(&model.arcs[1], "bucket"), "7");
+        model.setPlotted("nothing".into());
+        assert_eq!(model.plotted.to_string(), "channel");
+        model.setPlotted("quality".into());
+        assert_eq!(model.arcs.len(), 1);
+    }
+
+    #[test]
+    fn a_latency_without_reply_says_so() {
+        let mut model = MastModel::default();
+        let mut now = snapshot(0.0, vec![cell(1, true, -90.0)]);
+        now.latency = Some(f64::INFINITY);
+        model.receive(Network::Cell, Ok(now));
+        assert_eq!(model.latency.to_string(), "no reply");
+        model.receive(Network::Cell, Ok(snapshot(5.0, vec![cell(1, true, -90.0)])));
+        assert_eq!(model.latency.to_string(), "");
     }
 }

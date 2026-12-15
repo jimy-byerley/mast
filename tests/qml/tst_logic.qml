@@ -38,15 +38,6 @@ TestCase {
         fuzzyCompare(Logic.canvasAngle(0.5), Math.PI / 2, 1e-9)
     }
 
-    function test_strengthTicks() {
-        var ticks = Logic.strengthTicks(-140, -44, 20)
-        compare(ticks.length, 5)
-        compare(ticks[0].value, -140)
-        compare(ticks[0].position, 0)
-        compare(ticks[4].value, -60)
-        fuzzyCompare(ticks[4].position, 80 / 96, 1e-9)
-    }
-
     function test_clock() {
         var date = new Date(2026, 11, 10, 9, 5, 7)
         compare(Logic.clock(date.getTime(), false), "09:05")
@@ -91,10 +82,14 @@ TestCase {
         var box = Logic.place(placed, { x: 20, y: 0, width: 60, height: 10 }, false, 10, 0, 100, 12, 3)
         compare(box.y, 12)
         compare(box.x, 20)
-        // room on the first row is taken first
+        // the next row is preferred to a move along
         var small = Logic.place(placed, { x: 50, y: 0, width: 30, height: 10 }, false, 10, 0, 100, 12, 3)
-        compare(small.y, 0)
-        compare(small.x, 60)
+        compare(small.y, 12)
+        compare(small.x, 50)
+        // with one row it moves along
+        var moved = Logic.place(placed, { x: 50, y: 0, width: 30, height: 10 }, false, 10, 0, 100, 12, 1)
+        compare(moved.y, 0)
+        compare(moved.x, 60)
         // nowhere: left where it was
         var none = Logic.place(placed, { x: 20, y: 0, width: 60, height: 10 }, false, 10, 0, 100, 0, 3)
         compare(none.x, 20)

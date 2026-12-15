@@ -149,12 +149,15 @@ Item {
             context.lineCap = "round"
 
             // axis of what is drawn
-            var levels = Logic.strengthTicks(chart.model.axisMin, chart.model.axisMax, chart.model.axisStep)
+            var levels = chart.model.axisMarks
             context.lineWidth = 1
             context.strokeStyle = faint
             context.fillStyle = Logic.cssColor(Theme.secondaryColor)
             for (var l = 0; l < levels.length; l++) {
                 var level = levels[l]
+                // only the marks with a number have a line
+                if (level.text === "")
+                    continue
                 context.beginPath()
                 context.moveTo(chart.pixelX(0, level.position), chart.pixelY(0, level.position))
                 context.lineTo(chart.pixelX(1, level.position), chart.pixelY(1, level.position))
@@ -163,11 +166,11 @@ Item {
                     // the numbers at the ends of the axis stay inside
                     context.textAlign = level.position < 0.03 ? "left" : level.position > 0.97 ? "right" : "center"
                     context.textBaseline = "middle"
-                    context.fillText(level.value, chart.pixelX(0, level.position), chart.height - chart.strip / 2)
+                    context.fillText(level.text, chart.pixelX(0, level.position), chart.height - chart.strip / 2)
                 } else {
                     context.textAlign = "right"
                     context.textBaseline = level.position < 0.03 ? "bottom" : level.position > 0.97 ? "top" : "middle"
-                    context.fillText(level.value, chart.plotX - Theme.paddingSmall, chart.pixelY(0, level.position))
+                    context.fillText(level.text, chart.plotX - Theme.paddingSmall, chart.pixelY(0, level.position))
                 }
             }
             // time axis

@@ -31,10 +31,12 @@ choices marked *(to confirm)* were made during the implementation and are listed
 ## strength and quality
 
 - cell strength is in dBm on a scale fixed from -140 to -44: `-rsrp` in 4G, `-113 + 2 x signalStrength` in 2G and 3G *(to confirm, 2G and 3G not seen on a phone yet)*
-- cell quality goes from 0 to 1: in 4G from `rsrq`, -3 dB being the best and -20 dB the worst; in 2G and 3G from `bitErrorRate` (0 best, 7 worst). without a value the line is grey *(to confirm)*
+- cell quality goes from 0 to 1: in 4G from `rsrq`, -3 dB being the best and -25 dB the worst; in 2G and 3G from `bitErrorRate` (0 best, 7 worst). without a value the line is grey *(to confirm)*
 - wifi strength is in dBm on a scale fixed from -100 to -30: the `Strength` of ConnMan (0 to 100) minus 120
 - wifi quality is an estimate, as ConnMan measures none: the margin of the access point above the strongest other one on an overlapping channel (2.4 GHz channels less than 5 apart, same channel in the other bands), or above -95 dBm when it is alone. 5 dB is the worst, 40 dB the best *(to confirm)*
-- the charts draw quality along their axis (length of the arcs, place of the lines) and strength gives the color: `PLOTTED` in `src/chart/mod.rs` swaps them back *(a try, to confirm)*. the axis is in dB: `rsrq` from -20 to -3 for cells (the bit error rate of 2G and 3G is put on it), the margin from 5 to 40 for wifi. an access point without quality has no line and no arc; it is still in the history
+- the charts draw quality along their axis (length of the arcs, place of the lines) and strength gives the color. a button draws the channel instead of the quality, strength still giving the color; it is not remembered
+- the channel axis is by frequency, computed from the channel numbers (`frequency` in `src/source/cell.rs`). for cells: 600 to 4000 MHz on a logarithmic scale, marked with the bands of Europe (700, 800, 900, 1800, 2100, 2600, 3500); a channel of another band has no line. for wifi: each band has its part of the axis (2.4 GHz 30%, 5 GHz 50%, 6 GHz 20%), marked with channel numbers. access points on a same channel are drawn over one another *(scales: to confirm)*
+- the quality axis is in dB: `rsrq` from -25 to -3 for cells (the bit error rate of 2G and 3G is put on it), the margin from 5 to 40 for wifi. an access point without quality has no line and no arc; it is still in the history
 - the color scale has 8 steps from the normal color of the theme (worst) to its accent color (best). the colors change over the middle half of the range only (25% to 75%), for more contrast: all is the worst color under it and the best one above
 
 ## history
@@ -59,7 +61,7 @@ choices marked *(to confirm)* were made during the implementation and are listed
 - the legend is hidden until asked with its button. it (`Legend.qml`) sits where lines and arcs seldom go: the strong side of the timeline (the middle of it in landscape, away from the identifiers), the lower right of the state chart
 - the state chart has strength marks around it, one every 10 dBm and a number every 20; identifiers are further out
 - the theme has no color for a selection, so one is made: vivid, with the hue opposite to the accent. what is selected has no outline: its quality scale goes to the selection color instead of the accent, and starts from a light tint of it (35%) instead of the normal color, so that a selected cell of poor quality still shows. its identifier is written in the selection color
-- a swipe across the chart shows the other chart: across time on the timeline (sideways in portrait, up or down in landscape), any way on the state chart. there is no button for it
+- the state chart shows first. a swipe across the chart shows the other chart: across time on the timeline (sideways in portrait, up or down in landscape), any way on the state chart. there is no button for it
 
 ## details
 
@@ -67,7 +69,7 @@ choices marked *(to confirm)* were made during the implementation and are listed
 - the address of the phone on the network is the first value, whatever cell is selected, and the latency the second
 - the cover has the identifier of the connected cell, its technology and the operator above the chart; the address and the latency under it
 - the cover also has the strength of the connected cell and its quality as the modem gives it (`rsrq`, or the bit error rate in 2G and 3G; the margin for wifi), in the middle of the chart as on the cover of saillight: the rings are squeezed around a bigger centre there (`hole` of `StateChart.qml`). arcs have no outline on the cover. the cover shows the network type chosen in the app
-- latency is beside the address: the time a TCP connection to 8.8.8.8 port 53 takes to open (`src/source/latency.rs`), as an app cannot send a ping. measured at a reading when the last measure is older than 30 s. it only shows for the network the internet goes through: the one whose address the system picks to reach 8.8.8.8. it is not recorded over time
+- latency is beside the address: the time a TCP connection to 8.8.8.8 port 53 takes to open (`src/source/latency.rs`), as an app cannot send a ping. measured at a reading when the last measure is older than 30 s. it is only measured for the network the internet goes through, the one whose address the system picks to reach 8.8.8.8: empty for the others, `no reply` when nothing answers within 2 s. the address and the latency are always in the details, empty when there is none. it is not recorded over time
 - every value oFono or ConnMan gives, with a name, a unit and a description (`describe` in `src/source/cell.rs` and `wifi.rs`). derived values are added where they help: station and sector of a cell id, band of a 4G channel, distance of a timing advance
 - a tap on a value shows its description over the page until the next tap
 

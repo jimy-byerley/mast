@@ -63,8 +63,8 @@ pub fn layout(history: &History, metric: Metric) -> Vec<Arc> {
                 ring,
                 inner: inner + margin,
                 outer: outer - margin,
-                sweep: metric.of(history.kind, strength, track.last.quality)?,
-                shade: metric.other().of(history.kind, strength, track.last.quality),
+                sweep: metric.of(history.kind, strength, track.last.quality, track.last.frequency)?,
+                shade: metric.other().of(history.kind, strength, track.last.quality, track.last.frequency),
                 connected: track.last.connected,
                 text: track.id().to_owned(),
             })

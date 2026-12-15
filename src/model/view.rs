@@ -28,7 +28,7 @@ pub struct View {
 
 impl Default for View {
     fn default() -> Self {
-        View { chart: Chart::Timeline, span: SPAN_START, end: None, selected: None, length: 1.0, breadth: 1.0 }
+        View { chart: Chart::State, span: SPAN_START, end: None, selected: None, length: 1.0, breadth: 1.0 }
     }
 }
 

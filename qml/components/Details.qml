@@ -68,20 +68,18 @@ SilicaFlickable {
             width: parent.width
             columns: 2
 
-            // address of the phone on the network, whatever is selected
+            // address of the phone on the network, whatever is selected. empty without one
             DetailCell {
                 width: column.width / 2
-                visible: root.model ? root.model.address !== "" : false
                 accent: true
                 label: "Address"
                 value: root.model ? root.model.address : ""
                 valueName: "address"
                 onClicked: root.described("Address " + value, "Address of the phone on this network.")
             }
-            // time to reach the internet through the network
+            // time to reach the internet through the network. empty when it is reached another way
             DetailCell {
                 width: column.width / 2
-                visible: root.model ? root.model.latency !== "" : false
                 accent: true
                 label: "Latency"
                 value: root.model ? root.model.latency : ""
@@ -89,7 +87,7 @@ SilicaFlickable {
                 onClicked: root.described("Latency", "Time for a packet to go to the internet and come back through this network: "
                                           + "the time a connection to a public DNS server (8.8.8.8) takes to open, measured every 30 seconds at most. "
                                           + "Under 50 ms is good, above 150 ms calls and games suffer. "
-                                          + "It only shows for the network the internet is reached through.")
+                                          + "It is empty when the internet is reached through another network, and says no reply when nothing answers within 2 seconds.")
             }
 
             Repeater {

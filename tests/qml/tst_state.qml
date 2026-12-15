@@ -15,9 +15,10 @@ TestCase {
         property var ringNames: ["2G", "3G", "4G", "5G"]
         property real centre: 0.24
         property int buckets: 8
-        property real axisMin: -140
-        property real axisMax: -44
-        property real axisStep: 20
+        property var axisMarks: [
+            { position: 0, text: "-140" }, { position: 10 / 96, text: "" }, { position: 20 / 96, text: "-120" },
+            { position: 40 / 96, text: "-100" }, { position: 60 / 96, text: "-80" }, { position: 80 / 96, text: "-60" }
+        ]
         property var calls: []
         property var tracks: []
         function selectArcAt(x, y) { var all = calls; all.push([x, y]); calls = all }

@@ -9,7 +9,7 @@ Page {
 
     // the MastModel
     property var model
-    readonly property bool timeline: model ? model.chartType === "timeline" : true
+    readonly property bool timeline: model ? model.chartType === "timeline" : false
     readonly property string network: model ? model.networkType : "cell"
     // the legend of the charts is asked for with a button
     property bool legendShown: false
@@ -43,6 +43,19 @@ Page {
             icon.source: "image://theme/icon-m-bluetooth"
             enabled: false
         }
+    }
+    // what the charts draw along their axis: the quality, or the channel
+    IconButton {
+        id: plotButton
+        objectName: "plotted"
+        anchors {
+            right: legendButton.left
+            rightMargin: Theme.paddingMedium
+            verticalCenter: bar.verticalCenter
+        }
+        icon.source: "image://theme/icon-m-media-radio"
+        highlighted: down || (page.model ? page.model.plotted === "channel" : false)
+        onClicked: page.model.setPlotted(page.model.plotted === "channel" ? "quality" : "channel")
     }
     // what the colors and widths of the chart mean
     IconButton {

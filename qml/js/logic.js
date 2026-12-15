@@ -37,14 +37,6 @@ function canvasAngle(turn) {
     return turn * 2 * Math.PI - Math.PI / 2
 }
 
-// the marks of the strength axis: every `step` dBm, with their place between 0 and 1
-function strengthTicks(min, max, step) {
-    var ticks = []
-    for (var value = Math.ceil(min / step) * step; value <= max; value += step)
-        ticks.push({ value: value, position: (value - min) / (max - min) })
-    return ticks
-}
-
 function pad(number) {
     return number < 10 ? "0" + number : "" + number
 }
@@ -81,17 +73,23 @@ function avoid(placed, box, vertical, step, min, max) {
     return box
 }
 
-// the same as `avoid`, with more rows when the first one is full: the box is also tried moved
-// across by multiples of `rowStep`, up to `rows` rows
+// the same as `avoid`, with `rows` rows: the box is also tried moved across by multiples of
+// `rowStep`. a further row is preferred to a longer move along, so that the box stays near its place
 function place(placed, box, vertical, step, min, max, rowStep, rows) {
-    for (var row = 0; row < rows; row++) {
-        var moved = avoid(placed, { x: box.x + (vertical ? row * rowStep : 0), y: box.y + (vertical ? 0 : row * rowStep),
-                                    width: box.width, height: box.height }, vertical, step, min, max)
-        var free = true
-        for (var i = 0; i < placed.length && free; i++)
-            free = !overlap(placed[i], moved)
-        if (free)
-            return moved
+    for (var attempt = 0; attempt < 40; attempt++) {
+        var shift = Math.ceil(attempt / 2) * step * (attempt % 2 ? 1 : -1)
+        for (var row = 0; row < rows; row++) {
+            var moved = { x: box.x + (vertical ? row * rowStep : shift), y: box.y + (vertical ? shift : row * rowStep),
+                          width: box.width, height: box.height }
+            var from = vertical ? moved.y : moved.x
+            if (from < min || from + (vertical ? box.height : box.width) > max)
+                continue
+            var free = true
+            for (var i = 0; i < placed.length && free; i++)
+                free = !overlap(placed[i], moved)
+            if (free)
+                return moved
+        }
     }
     return box
 }

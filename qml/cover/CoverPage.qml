@@ -65,21 +65,23 @@ CoverBackground {
             width: ring.hole * ring.width - 2 * Theme.paddingSmall
             visible: cover.connected
 
-            Label {
-                objectName: "strength"
-                width: parent.width
-                horizontalAlignment: Text.AlignHCenter
-                text: cover.model ? cover.model.connectedStrength : ""
-                color: Theme.highlightColor
-                font.pixelSize: Theme.fontSizeMedium
-                fontSizeMode: Text.HorizontalFit
-            }
+            // the quality is what the chart draws: it is the big one
             Label {
                 objectName: "quality"
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
                 visible: text !== ""
                 text: cover.model ? cover.model.connectedQuality : ""
+                color: Theme.highlightColor
+                font.pixelSize: Theme.fontSizeMedium
+                fontSizeMode: Text.HorizontalFit
+            }
+            Label {
+                objectName: "strength"
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                visible: text !== ""
+                text: cover.model ? cover.model.connectedStrength : ""
                 color: Theme.secondaryColor
                 font.pixelSize: Theme.fontSizeExtraSmall
                 fontSizeMode: Text.HorizontalFit

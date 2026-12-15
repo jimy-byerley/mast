@@ -166,6 +166,7 @@ pub fn readings(services: &[Service]) -> Vec<Reading> {
             connected: service.connected(),
             strength: Some(strength),
             quality: Some(((margin - MARGIN_WORST) / (MARGIN_BEST - MARGIN_WORST)).clamp(0.0, 1.0)),
+            frequency: service.frequency.map(|frequency| frequency as f64),
             label,
             name: None,
             values,
@@ -323,6 +324,7 @@ mod tests {
         assert_eq!(reading.key, ApKey { tech: Tech::Wifi5, channel: 0, code: 0xa42b_b001_0203 });
         assert!(reading.connected);
         assert_eq!(reading.strength, Some(-58.0));
+        assert_eq!(reading.frequency, Some(5180.0));
         assert_eq!(reading.label, "Home");
         assert_eq!(value(reading, "band"), Some("5 GHz"));
         assert_eq!(value(reading, "channel"), Some("36 (5180 MHz)"));

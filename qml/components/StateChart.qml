@@ -170,7 +170,7 @@ Item {
                 }
             }
             // marks of the scale around the chart, a number every other one
-            var marks = Logic.strengthTicks(chart.model.axisMin, chart.model.axisMax, chart.model.axisStep / 2)
+            var marks = chart.model.axisMarks
             context.lineWidth = 1
             context.strokeStyle = Logic.cssColor(chart.textColor, 0.35)
             context.fillStyle = Logic.cssColor(Theme.secondaryColor, 0.7)
@@ -178,14 +178,14 @@ Item {
             context.textBaseline = "middle"
             for (var m = 0; m < marks.length; m++) {
                 var at = chart.model.arcStart + marks[m].position
-                var numbered = marks[m].value % chart.model.axisStep === 0
+                var numbered = marks[m].text !== ""
                 context.beginPath()
                 context.moveTo(chart.pixelX(at, 1), chart.pixelY(at, 1))
                 context.lineTo(chart.pixelX(at, numbered ? 1.035 : 1.02), chart.pixelY(at, numbered ? 1.035 : 1.02))
                 context.stroke()
                 // (the end of the scale is where the arcs start: no number there)
                 if (numbered && chart.showTags && marks[m].position < 0.999)
-                    context.fillText(marks[m].value, chart.pixelX(at, 1.035) + Math.cos(Logic.canvasAngle(at)) * chart.fontSize * 1.1,
+                    context.fillText(marks[m].text, chart.pixelX(at, 1.035) + Math.cos(Logic.canvasAngle(at)) * chart.fontSize * 1.1,
                                      chart.pixelY(at, 1.035) + Math.sin(Logic.canvasAngle(at)) * chart.fontSize * 0.8)
             }
 

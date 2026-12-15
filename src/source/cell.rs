@@ -13,24 +13,57 @@ use super::{ApKey, Reading, Snapshot, Source, Tech};
 const SERVICE: &str = "org.ofono";
 const TIMEOUT: Duration = Duration::from_secs(3);
 
-/// LTE downlink channel ranges of the bands met in Europe: first channel, last channel, band
-const LTE_BANDS: [(i64, i64, u32); 9] = [
-    (0, 599, 1),
-    (1200, 1949, 3),
-    (2750, 3449, 7),
-    (3450, 3799, 8),
-    (6150, 6449, 20),
-    (9210, 9659, 28),
-    (9870, 9919, 31),
-    (37750, 38249, 38),
-    (38650, 39649, 40),
+/// LTE downlink channel ranges of the bands met in Europe: first channel, last channel, band,
+/// frequency of the first channel in MHz
+const LTE_BANDS: [(i64, i64, u32, f64); 9] = [
+    (0, 599, 1, 2110.0),
+    (1200, 1949, 3, 1805.0),
+    (2750, 3449, 7, 2620.0),
+    (3450, 3799, 8, 925.0),
+    (6150, 6449, 20, 791.0),
+    (9210, 9659, 28, 758.0),
+    (9870, 9919, 31, 462.5),
+    (37750, 38249, 38, 2570.0),
+    (38650, 39649, 40, 2300.0),
 ];
 
 fn lte_band(earfcn: i64) -> Option<u32> {
     LTE_BANDS
         .iter()
-        .find(|(first, last, _)| (*first..=*last).contains(&earfcn))
-        .map(|(_, _, band)| *band)
+        .find(|(first, last, _, _)| (*first..=*last).contains(&earfcn))
+        .map(|(_, _, band, _)| *band)
+}
+
+/// downlink frequency of a channel, MHz. nothing for a channel of a band not met in Europe
+pub fn frequency(tech: Tech, channel: i64) -> Option<f64> {
+    let number = channel as f64;
+    match tech {
+        // 200 kHz apart: GSM 900 and its extension, GSM 1800
+        Tech::Gsm => match channel {
+            0..=124 => Some(935.0 + 0.2 * number),
+            975..=1023 => Some(935.0 + 0.2 * (number - 1024.0)),
+            512..=885 => Some(1805.2 + 0.2 * (number - 512.0)),
+            _ => None,
+        },
+        // 200 kHz steps: band 1 (2100), band 8 (900) which has an offset
+        Tech::Umts => match channel {
+            10562..=10838 => Some(number / 5.0),
+            2937..=3088 => Some(number / 5.0 + 340.0),
+            _ => None,
+        },
+        // 100 kHz steps from the start of the band
+        Tech::Lte => LTE_BANDS
+            .iter()
+            .find(|(first, last, _, _)| (*first..=*last).contains(&channel))
+            .map(|(first, _, _, low)| low + 0.1 * (channel - first) as f64),
+        // 5 kHz steps up to 3 GHz, 15 kHz above
+        Tech::Nr => match channel {
+            0..=599_999 => Some(0.005 * number),
+            600_000..=2_016_666 => Some(3000.0 + 0.015 * (number - 600_000.0)),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// oFono reports powers and ratios as positive numbers, to be negated
@@ -56,8 +89,8 @@ pub fn reading(kind: &str, registered: bool, props: &BTreeMap<String, i64>) -> O
             let (power, ratio) = if tech == Tech::Lte { ("rsrp", "rsrq") } else { ("ssRsrp", "ssRsrq") };
             (
                 get(power).map(negative),
-                // -3 dB is the best there is, -20 dB unusable
-                get(ratio).map(|ratio| ((negative(ratio) + 20.0) / 17.0).clamp(0.0, 1.0)),
+                // -3 dB is the best there is, the scale goes down to -25 dB (`Network::quality_scale`)
+                get(ratio).map(|ratio| ((negative(ratio) + 25.0) / 22.0).clamp(0.0, 1.0)),
             )
         }
         // (the others are not cells)
@@ -94,8 +127,12 @@ pub fn reading(kind: &str, registered: bool, props: &BTreeMap<String, i64>) -> O
             "rsrq" | "ssRsrq" | "csiRsrq" => format!("{:.0} dB", negative(value)),
             "rssnr" => format!("{:.1} dB", value as f64 / 10.0),
             "ci" => format!("{value} (station {}, sector {})", value >> 8, value & 0xff),
-            "earfcn" => match lte_band(value) {
-                Some(band) => format!("{value} (band {band})"),
+            "earfcn" => match (lte_band(value), frequency(Tech::Lte, value)) {
+                (Some(band), Some(frequency)) => format!("{value} (band {band}, {frequency:.0} MHz)"),
+                _ => value.to_string(),
+            },
+            "uarfcn" | "arfcn" | "nrarfcn" => match frequency(tech, value) {
+                Some(frequency) => format!("{value} ({frequency:.0} MHz)"),
                 None => value.to_string(),
             },
             "timingAdvance" => match tech {
@@ -113,6 +150,7 @@ pub fn reading(kind: &str, registered: bool, props: &BTreeMap<String, i64>) -> O
         connected: registered,
         strength,
         quality,
+        frequency: channel.and_then(|channel| frequency(tech, channel)),
         label,
         name,
         values,
@@ -287,12 +325,12 @@ mod tests {
         assert_eq!(cell.key, ApKey { tech: Tech::Lte, channel: 6200, code: 106 });
         assert!(cell.connected);
         assert_eq!(cell.strength, Some(-97.0));
-        assert!((cell.quality.unwrap() - 8.0 / 17.0).abs() < 1e-9);
+        assert!((cell.quality.unwrap() - 13.0 / 22.0).abs() < 1e-9);
         assert_eq!(cell.label, "PCI 106");
         assert_eq!(cell.name.as_deref(), Some("517275-6"));
         assert_eq!(value(&cell, "rsrp"), Some("-97 dBm"));
         assert_eq!(value(&cell, "rsrq"), Some("-12 dB"));
-        assert_eq!(value(&cell, "earfcn"), Some("6200 (band 20)"));
+        assert_eq!(value(&cell, "earfcn"), Some("6200 (band 20, 796 MHz)"));
         assert_eq!(value(&cell, "ci"), Some("132422406 (station 517275, sector 6)"));
         assert_eq!(value(&cell, "timingAdvance"), None);
     }
@@ -318,7 +356,7 @@ mod tests {
         let quality = |rsrq| reading("lte", false, &props(&[("rsrq", rsrq)])).unwrap().quality.unwrap();
         assert_eq!(quality(3), 1.0);
         assert_eq!(quality(1), 1.0);
-        assert_eq!(quality(20), 0.0);
+        assert_eq!(quality(25), 0.0);
         assert_eq!(quality(30), 0.0);
     }
 
@@ -353,5 +391,23 @@ mod tests {
             assert!(!label.is_empty(), "{key}");
             assert!(!description.is_empty(), "{key}");
         }
+    }
+
+    #[test]
+    fn channels_have_a_frequency() {
+        let close = |found: Option<f64>, expected: f64| (found.unwrap() - expected).abs() < 1e-6;
+        // band 20 as on the C2, band 3, band 7
+        assert!(close(frequency(Tech::Lte, 6200), 796.0));
+        assert!(close(frequency(Tech::Lte, 1300), 1815.0));
+        assert!(close(frequency(Tech::Lte, 3350), 2680.0));
+        assert_eq!(frequency(Tech::Lte, 70000), None);
+        assert!(close(frequency(Tech::Umts, 10787), 2157.4));
+        assert!(close(frequency(Tech::Umts, 3011), 942.2));
+        assert!(close(frequency(Tech::Gsm, 62), 947.4));
+        assert!(close(frequency(Tech::Gsm, 1000), 930.2));
+        assert!(close(frequency(Tech::Gsm, 700), 1842.8));
+        assert!(close(frequency(Tech::Nr, 636_666), 3549.99));
+        assert!(close(frequency(Tech::Nr, 156_510), 782.55));
+        assert_eq!(frequency(Tech::Wifi5, 36), None);
     }
 }

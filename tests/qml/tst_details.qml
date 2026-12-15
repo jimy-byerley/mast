@@ -71,21 +71,24 @@ TestCase {
         compare(find(details.contentItem, "title").text, "Not connected")
     }
 
-    function test_the_latency_shows_when_there_is_one() {
+    function test_the_latency_is_always_there() {
         var latency = find(details.contentItem, "latency")
         compare(latency.text, "23 ms")
         verify(latency.parent.visible)
+        // still there, empty
         fake.latency = ""
-        verify(!latency.parent.visible)
+        verify(latency.parent.visible)
+        compare(latency.text, "")
         fake.latency = "23 ms"
     }
 
-    function test_the_address_of_the_phone_shows_when_there_is_one() {
+    function test_the_address_of_the_phone_is_always_there() {
         var address = find(details.contentItem, "address")
         compare(address.text, "10.0.0.1")
         verify(address.parent.visible)
         fake.address = ""
-        verify(!address.parent.visible)
+        verify(address.parent.visible)
+        compare(address.text, "")
         fake.address = "10.0.0.1"
     }
 

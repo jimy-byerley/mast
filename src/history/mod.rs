@@ -11,6 +11,8 @@ pub struct Point {
     /// dBm
     pub strength: f64,
     pub quality: Option<f64>,
+    /// MHz
+    pub frequency: Option<f64>,
     pub connected: bool,
 }
 
@@ -99,7 +101,7 @@ impl History {
                 reading.name = track.last.name.take();
             }
             if let Some(strength) = reading.strength {
-                let point = Point { time, strength, quality: reading.quality, connected: reading.connected };
+                let point = Point { time, strength, quality: reading.quality, frequency: reading.frequency, connected: reading.connected };
                 let goes_on = track
                     .segments
                     .last()
@@ -154,6 +156,7 @@ pub mod tests {
             connected,
             strength: Some(strength),
             quality: Some(0.5),
+            frequency: Some(806.0),
             label: format!("PCI {code}"),
             name: connected.then(|| format!("cell{code}")),
             values: Vec::new(),

@@ -18,11 +18,11 @@ fn wave(time: f64, period: f64, phase: f64) -> f64 {
 
 impl Source for FakeSource {
     fn poll(&mut self, time: f64, _thorough: bool) -> Result<Snapshot, String> {
-        let lte = |pci: i64, ci: Option<i64>, registered: bool, rsrp: f64, rsrq: f64| {
+        let lte = |pci: i64, earfcn: i64, ci: Option<i64>, registered: bool, rsrp: f64, rsrq: f64| {
             let mut props = BTreeMap::new();
             let mut set = |key: &str, value: i64| props.insert(key.to_owned(), value);
             set("pci", pci);
-            set("earfcn", 6200);
+            set("earfcn", earfcn);
             set("signalStrength", 31);
             set("rsrp", (-rsrp).round() as i64);
             set("rsrq", (-rsrq).round() as i64);
@@ -38,11 +38,11 @@ impl Source for FakeSource {
         // the phone goes back and forth between two cells
         let first = (time / 420.0).rem_euclid(1.0) < 0.6;
         let mut readings = Vec::new();
-        readings.extend(lte(169, Some(136296199), first, -84.0 + 6.0 * wave(time, 300.0, 0.0), -13.0 + 5.0 * wave(time, 170.0, 1.0)));
-        readings.extend(lte(66, Some(132422406), !first, -88.0 + 9.0 * wave(time, 420.0, 2.0), -11.0 + 4.0 * wave(time, 230.0, 0.5)));
+        readings.extend(lte(169, 6200, Some(136296199), first, -84.0 + 6.0 * wave(time, 300.0, 0.0), -13.0 + 5.0 * wave(time, 170.0, 1.0)));
+        readings.extend(lte(66, 6200, Some(132422406), !first, -88.0 + 9.0 * wave(time, 420.0, 2.0), -11.0 + 4.0 * wave(time, 230.0, 0.5)));
         // a weak neighbour that comes and goes
         if wave(time, 500.0, 0.3) > -0.2 {
-            readings.extend(lte(238, None, false, -106.0 + 5.0 * wave(time, 140.0, 4.0), -18.0 + 2.0 * wave(time, 90.0, 0.0)));
+            readings.extend(lte(238, 1300, None, false, -106.0 + 5.0 * wave(time, 140.0, 4.0), -18.0 + 2.0 * wave(time, 90.0, 0.0)));
         }
         let mut props = BTreeMap::new();
         props.insert("uarfcn".to_owned(), 10787);

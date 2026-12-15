@@ -76,11 +76,11 @@ pub fn layout(history: &History, metric: Metric, start: f64, end: f64, columns: 
         for segment in &track.segments {
             let mut going = false;
             for point in segment {
-                let Some(level) = metric.of(kind, point.strength, point.quality) else {
+                let Some(level) = metric.of(kind, point.strength, point.quality, point.frequency) else {
                     going = false;
                     continue;
                 };
-                let plot = Plot { time: point.time, level, shade: metric.other().of(kind, point.strength, point.quality), connected: point.connected };
+                let plot = Plot { time: point.time, level, shade: metric.other().of(kind, point.strength, point.quality, point.frequency), connected: point.connected };
                 match segments.last_mut() {
                     Some(last) if going => last.push(plot),
                     _ => segments.push(vec![plot]),
@@ -164,7 +164,7 @@ pub fn layout(history: &History, metric: Metric, start: f64, end: f64, columns: 
         // on the line connected at that time
         let on = history.tracks.iter().enumerate().find_map(|(index, track)| {
             let point = track.segments.iter().flatten().find(|point| point.time >= *time)?;
-            let level = metric.of(kind, point.strength, point.quality)?;
+            let level = metric.of(kind, point.strength, point.quality, point.frequency)?;
             (point.connected && point.time - time < kind.max_step()).then_some((index, level))
         });
         if let Some((track, strength)) = on {

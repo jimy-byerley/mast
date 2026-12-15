@@ -16,9 +16,10 @@ TestCase {
         property var timeTicks: []
         property bool following: true
         property int buckets: 8
-        property real axisMin: -140
-        property real axisMax: -44
-        property real axisStep: 20
+        property var axisMarks: [
+            { position: 0, text: "-140" }, { position: 10 / 96, text: "" }, { position: 20 / 96, text: "-120" },
+            { position: 40 / 96, text: "-100" }, { position: 60 / 96, text: "-80" }, { position: 80 / 96, text: "-60" }
+        ]
         property var calls: []
         function record(call) { var all = calls; all.push(call); calls = all }
         function setViewSize(length, breadth) { record(["size", length, breadth]) }
