@@ -9,7 +9,7 @@ use crate::history::History;
 
 /// radius of the empty disc in the middle
 pub const CENTRE: f64 = 0.24;
-/// where every arc starts: the bottom
+/// where the axis starts, and every arc but those of channels: the bottom
 pub const START: f64 = 0.5;
 /// part of its ring an arc takes when the phone is not attached to it
 const THIN: f64 = 0.5;
@@ -26,8 +26,12 @@ pub struct Arc {
     pub ring: usize,
     pub inner: f64,
     pub outer: f64,
-    /// length of the arc from the bottom, clockwise, in turns
+    /// where the arc starts, from the bottom, clockwise, in turns: 0 but for a channel
+    pub from: f64,
+    /// where it ends, counted the same way
     pub sweep: f64,
+    /// what its identifier points to: its end, the middle of a channel
+    pub tip: f64,
     /// what gives its color, 0 to 1
     pub shade: Option<f64>,
     pub connected: bool,
@@ -45,8 +49,9 @@ pub struct Tag {
     pub tip_radius: f64,
 }
 
-/// the access points of the newest snapshot: `metric` gives the length of their arcs.
-/// one without it has no arc
+/// the access points of the newest snapshot: `metric` gives the length of their arcs, from the
+/// bottom. a channel is drawn as the part of the axis it takes instead. one without the metric has
+/// no arc
 pub fn layout(history: &History, metric: Metric) -> Vec<Arc> {
     let mut arcs: Vec<Arc> = history
         .tracks
@@ -58,12 +63,18 @@ pub fn layout(history: &History, metric: Metric) -> Vec<Arc> {
             let ring = track.key.tech.ring();
             let (inner, outer) = ring_radii(ring, history.kind.rings().len());
             let margin = if track.last.connected { 0.0 } else { (outer - inner) * (1.0 - THIN) / 2.0 };
+            let (from, sweep) = match metric {
+                Metric::Channel => super::channel_span(history.kind, track.key.tech, track.last.frequency?),
+                _ => (0.0, metric.of(history.kind, strength, track.last.quality, track.last.frequency)?),
+            };
             Some(Arc {
                 track: index,
                 ring,
                 inner: inner + margin,
                 outer: outer - margin,
-                sweep: metric.of(history.kind, strength, track.last.quality, track.last.frequency)?,
+                from,
+                sweep,
+                tip: if metric == Metric::Channel { (from + sweep) / 2.0 } else { sweep },
                 shade: metric.other().of(history.kind, strength, track.last.quality, track.last.frequency),
                 connected: track.last.connected,
                 text: track.id().to_owned(),
@@ -71,17 +82,29 @@ pub fn layout(history: &History, metric: Metric) -> Vec<Arc> {
         })
         .collect();
     // longest first, so shorter ones are drawn over them
-    arcs.sort_by(|a, b| b.sweep.total_cmp(&a.sweep));
+    arcs.sort_by(|a, b| (b.sweep - b.from).total_cmp(&(a.sweep - a.from)));
     arcs
 }
 
-/// one identifier per arc, pushed apart so that two are never closer than `gap` turns
+/// part of the gap two identifiers need on the sides of the chart, where they are one above the
+/// other, of the one they need at its top and bottom, where they are side by side
+const SIDE: f64 = 0.3;
+
+/// gap identifiers need around this angle, of `gap` at the top and the bottom
+fn gap_at(turn: f64, gap: f64) -> f64 {
+    gap * (SIDE + (1.0 - SIDE) * (turn * TAU).cos().abs())
+}
+
+/// one identifier per arc, moved as little as it takes for two not to be written over one another,
+/// those pointing to the same place spread on both sides of it:
+/// never closer than `gap` turns at the top and bottom of the chart, less on its sides where they
+/// are one above the other
 pub fn tags(arcs: &[Arc], gap: f64) -> Vec<Tag> {
     let mut tags: Vec<Tag> = arcs
         .iter()
         .enumerate()
         .map(|(index, arc)| {
-            let end = (START + arc.sweep).rem_euclid(1.0);
+            let end = (START + arc.tip).rem_euclid(1.0);
             Tag { arc: index, turn: end, tip_turn: end, tip_radius: (arc.inner + arc.outer) / 2.0 }
         })
         .collect();
@@ -92,16 +115,45 @@ pub fn tags(arcs: &[Arc], gap: f64) -> Vec<Tag> {
     // angles from the bottom, where arcs start, so the order around the chart is the order of lengths
     let from_start = |turn: f64| (turn - START).rem_euclid(1.0);
     tags.sort_by(|a, b| from_start(a.turn).total_cmp(&from_start(b.turn)));
-    let mut places: Vec<f64> = tags.iter().map(|tag| from_start(tag.turn)).collect();
-    for _ in 0..8 {
-        // push forward what is too close to what precedes, then back what went past the full turn
+    let wanted: Vec<f64> = tags.iter().map(|tag| from_start(tag.turn)).collect();
+    let mut places = wanted.clone();
+    // (the gaps depend on where identifiers end up: a few rounds settle them)
+    for _ in 0..4 {
+        // room taken before each identifier by those preceding it
+        let mut before = vec![0.0; places.len()];
         for index in 1..places.len() {
-            places[index] = places[index].max(places[index - 1] + gap);
+            before[index] = before[index - 1] + gap_at((places[index - 1] + places[index]) / 2.0 + START, gap);
         }
-        let last = places.len() - 1;
-        places[last] = places[last].min(places[0] + 1.0 - gap);
-        for index in (0..last).rev() {
-            places[index] = places[index].min(places[index + 1] - gap);
+        // identifiers too close are moved together, as little as possible: each group is centred
+        // on what its identifiers point to. groups are (sum, count) of places less the room before
+        let mut groups: Vec<(f64, usize)> = Vec::new();
+        for index in 0..places.len() {
+            groups.push((wanted[index] - before[index], 1));
+            while groups.len() > 1 {
+                let (last, previous) = (groups[groups.len() - 1], groups[groups.len() - 2]);
+                if previous.0 / previous.1 as f64 <= last.0 / last.1 as f64 {
+                    break;
+                }
+                groups.pop();
+                *groups.last_mut().unwrap() = (previous.0 + last.0, previous.1 + last.1);
+            }
+        }
+        let mut index = 0;
+        for (sum, count) in groups {
+            for _ in 0..count {
+                places[index] = sum / count as f64 + before[index];
+                index += 1;
+            }
+        }
+    }
+    // a full turn of them: the last ones do not come back over the first
+    let last = places.len() - 1;
+    let most = places[0] + 1.0 - gap_at(places[0] + START, gap);
+    if places[last] > most {
+        let scale = (most - places[0]) / (places[last] - places[0]);
+        let first = places[0];
+        for place in &mut places {
+            *place = first + (*place - first) * scale;
         }
     }
     for (tag, place) in tags.iter_mut().zip(places) {
@@ -124,9 +176,9 @@ pub fn hit(arcs: &[Arc], rings: usize, x: f64, y: f64) -> Option<usize> {
         .enumerate()
         .filter(|(_, arc)| {
             let (inner, outer) = ring_radii(arc.ring, rings);
-            radius >= inner && radius <= outer && along <= arc.sweep
+            radius >= inner && radius <= outer && along >= arc.from && along <= arc.sweep
         })
-        .min_by(|(_, a), (_, b)| a.sweep.total_cmp(&b.sweep))
+        .min_by(|(_, a), (_, b)| (a.sweep - a.from).total_cmp(&(b.sweep - b.from)))
         .map(|(index, _)| index)
 }
 
@@ -226,13 +278,53 @@ mod tests {
         let tags = tags(&arcs, gap);
         let mut turns: Vec<f64> = tags.iter().map(|tag| (tag.turn - START).rem_euclid(1.0)).collect();
         turns.sort_by(f64::total_cmp);
+        // (these are near the top of the chart: about the whole gap; less on its sides)
         for pair in turns.windows(2) {
-            assert!(pair[1] - pair[0] >= gap - 1e-9, "{turns:?}");
+            let needed = gap_at(pair[0] + START, gap).min(gap_at(pair[1] + START, gap));
+            assert!(pair[1] - pair[0] >= needed - 1e-3, "{turns:?}");
+            assert!(pair[1] - pair[0] <= gap + 1e-9, "{turns:?}");
         }
-        assert!(turns[turns.len() - 1] - turns[0] <= 1.0 - gap + 1e-9);
+        // spread on both sides of what they point to
+        let ends: f64 = arcs.iter().map(|arc| arc.sweep).sum::<f64>() / arcs.len() as f64;
+        assert!((turns.iter().sum::<f64>() / turns.len() as f64 - ends).abs() < 1e-3, "{turns:?}");
+        assert!(close(gap_at(0.0, gap), gap) && close(gap_at(0.5, gap), gap));
+        assert!(close(gap_at(0.25, gap), gap * SIDE) && close(gap_at(0.75, gap), gap * SIDE));
         // arrows still point to the real ends
         for tag in &tags {
             assert!(close(tag.tip_turn, (START + arcs[tag.arc].sweep).rem_euclid(1.0)));
         }
+    }
+
+    #[test]
+    fn a_channel_is_an_arc_around_its_place() {
+        let mut history = History::default();
+        let mut low = cell(1, true, -90.0);
+        low.frequency = Some(796.0);
+        let mut high = cell(2, false, -100.0);
+        high.frequency = Some(2650.0);
+        // (no channel known: no arc)
+        let mut unknown = cell(3, false, -100.0);
+        unknown.frequency = None;
+        history.push(snapshot(0.0, vec![low, high, unknown]));
+        let arcs = layout(&history, Metric::Channel);
+        assert_eq!(arcs.len(), 2);
+        let (low, high) = (&arcs[0], &arcs[1]);
+        // not from the start of the axis, and the higher channel further around
+        assert!(low.from > 0.0 && low.sweep > low.from);
+        assert!(high.from > low.sweep);
+        assert!(close(low.tip, (low.from + low.sweep) / 2.0));
+        // its identifier points to its middle
+        let tags = tags(&arcs, 0.01);
+        assert!(close(tags[0].tip_turn, (START + low.tip).rem_euclid(1.0)));
+        // touched on the arc only, not between the start of the axis and it
+        let radius = (low.inner + low.outer) / 2.0;
+        let point = |along: f64| {
+            let angle = (START + along) * TAU;
+            (radius * angle.sin(), -radius * angle.cos())
+        };
+        let (x, y) = point(low.tip);
+        assert_eq!(hit(&arcs, RINGS, x, y), Some(0));
+        let (x, y) = point(low.from / 2.0);
+        assert_eq!(hit(&arcs, RINGS, x, y), None);
     }
 }

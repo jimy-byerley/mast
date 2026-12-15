@@ -52,6 +52,7 @@ selecting a line in timeline chart or a angular region in the state char shows d
 
 under no selection it shows it for current connected access point
 
+sliding the page down gives option to save or load a file
 
 # history
 

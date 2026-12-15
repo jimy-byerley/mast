@@ -1,6 +1,7 @@
 //! made up cells and wifi access points, to try the app where there is no modem and no wifi
 //! (the SDK emulator).
-//! only used when the `MAST_FAKE` environment variable is set
+//! only used when the `MAST_FAKE` environment variable is set. `MAST_FAKE=crowd` adds a dozen of
+//! access points
 
 use std::collections::BTreeMap;
 
@@ -48,8 +49,10 @@ impl Source for FakeSource {
         props.insert("uarfcn".to_owned(), 10787);
         props.insert("psc".to_owned(), 301);
         props.insert("signalStrength".to_owned(), (12.0 + 4.0 * wave(time, 260.0, 1.5)).round() as i64);
-        props.insert("bitErrorRate".to_owned(), (3.0 + 3.0 * wave(time, 200.0, 0.0)).round() as i64);
+        // as on the C2: no error rate, the quality is estimated
+        props.insert("bitErrorRate".to_owned(), 255);
         readings.extend(reading("wcdma", false, &props));
+        super::cell::estimate(&mut readings);
 
         Ok(Snapshot {
             time,
@@ -89,6 +92,20 @@ impl Source for FakeWifi {
         // a hidden one that comes and goes
         if wave(time, 1700.0, 0.3) > -0.3 {
             services.push(service("", "a4:2b:b0:01:9c:e1", 5180, -74.0 + 6.0 * wave(time, 600.0, 4.0), "idle"));
+        }
+        // a building full of boxes, to see how the charts take many
+        if std::env::var_os("MAST_FAKE").is_some_and(|value| value == "crowd") {
+            let channels = [2412, 2412, 2437, 2462, 2462, 2422, 5180, 5220, 5260, 5500, 5540, 5745];
+            for (index, frequency) in channels.into_iter().enumerate() {
+                let phase = index as f64;
+                services.push(service(
+                    &format!("Freebox-{:04X}", 0x3a51 * (index + 7) & 0xffff),
+                    &format!("f4:ca:e5:00:10:{index:02x}"),
+                    frequency,
+                    -66.0 - 2.0 * phase + 5.0 * wave(time, 500.0 + 90.0 * phase, phase),
+                    "idle",
+                ));
+            }
         }
         Ok(Snapshot {
             time,

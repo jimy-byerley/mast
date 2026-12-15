@@ -16,7 +16,7 @@ use crate::source::{self, ApKey, Network, Snapshot, Source};
 
 /// how far from a line a tap still selects it, pixels
 const REACH: f64 = 40.0;
-/// smallest angle between two identifiers around the state chart, turns
+/// smallest angle between two identifiers at the top and bottom of the state chart, turns
 const TAG_GAP: f64 = 0.055;
 /// steps between the marks of the time axis, seconds
 const TICKS: [f64; 10] = [10.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0, 3600.0, 7200.0];
@@ -75,6 +75,8 @@ pub struct MastModel {
     colored: qt_property!(QString; NOTIFY view_changed),
     /// marks of the axis `{position, text}`, the text empty for a mark without a number
     axisMarks: qt_property!(QVariantList; NOTIFY view_changed),
+    /// name and unit of the axis, eg. `quality (dB)`: written where the axis starts
+    axisName: qt_property!(QString; NOTIFY view_changed),
     /// radii separating the rings of its state chart, from the centre, and the names of the rings
     ringEdges: qt_property!(QVariantList; NOTIFY view_changed),
     ringNames: qt_property!(QVariantList; NOTIFY view_changed),
@@ -176,6 +178,7 @@ impl Default for MastModel {
             plotted: QString::from(chart::PLOTTED.name()),
             colored: QString::from(chart::PLOTTED.other().name()),
             axisMarks: axis_marks(chart::PLOTTED, Network::Cell),
+            axisName: QString::from(chart::PLOTTED.title(Network::Cell)),
             ringEdges: ring_edges(Network::Cell),
             ringNames: ring_names(Network::Cell),
             view_changed: Default::default(),
@@ -258,6 +261,7 @@ impl MastModel {
         self.plotted = QString::from(self.metric.name());
         self.colored = QString::from(self.metric.other().name());
         self.axisMarks = axis_marks(self.metric, self.kind);
+        self.axisName = QString::from(self.metric.title(self.kind));
     }
 
     fn publish_error(&mut self) {
@@ -359,6 +363,7 @@ impl MastModel {
                 insert(&mut map, "ring", arc.ring as i32);
                 insert(&mut map, "inner", arc.inner);
                 insert(&mut map, "outer", arc.outer);
+                insert(&mut map, "from", arc.from);
                 insert(&mut map, "sweep", arc.sweep);
                 insert(&mut map, "bucket", chart::bucket(arc.shade));
                 insert(&mut map, "connected", arc.connected);
@@ -391,6 +396,7 @@ impl MastModel {
             value("rsrq")
                 .or_else(|| value("ssRsrq"))
                 .or_else(|| value("bitErrorRate").map(|rate| format!("BER {rate}")))
+                .or_else(|| value("estimate"))
                 .or_else(|| value("margin"))
         });
         self.connectedQuality = QString::from(quality.as_deref().unwrap_or(""));
@@ -835,6 +841,7 @@ mod tests {
         assert_eq!(model.plotted.to_string(), "quality");
         assert_eq!(model.colored.to_string(), "strength");
         assert_eq!(field(&model.axisMarks[0], "text"), "-25");
+        assert_eq!(model.axisName.to_string(), "quality (dB)");
         let mut without = cell(2, false, -100.0);
         without.quality = None;
         model.receive(Network::Cell, Ok(snapshot(0.0, vec![cell(1, true, -44.0), without])));
@@ -864,10 +871,16 @@ mod tests {
         assert_eq!(model.plotted.to_string(), "channel");
         assert_eq!(model.colored.to_string(), "strength");
         assert_eq!(field(&model.axisMarks[0], "text"), "700");
-        // both have a channel; the higher one has the longer arc, strength still gives the color
+        assert_eq!(model.axisName.to_string(), "frequency (MHz)");
+        // both have a channel: each arc is the part of the axis its channel takes, the higher one
+        // further around. strength still gives the color
         assert_eq!(model.arcs.len(), 2);
-        assert_eq!(field(&model.arcs[0], "text"), "PCI 2");
-        assert_eq!(field(&model.arcs[1], "bucket"), "7");
+        assert_eq!(field(&model.arcs[0], "text"), "cell1");
+        assert_eq!(field(&model.arcs[0], "bucket"), "7");
+        assert_eq!(field(&model.arcs[1], "text"), "PCI 2");
+        let number = |arc: usize, name: &str| field(&model.arcs[arc], name).parse::<f64>().unwrap();
+        assert!(number(0, "from") > 0.0 && number(0, "from") < number(0, "sweep"));
+        assert!(number(1, "from") > number(0, "sweep"));
         model.setPlotted("nothing".into());
         assert_eq!(model.plotted.to_string(), "channel");
         model.setPlotted("quality".into());

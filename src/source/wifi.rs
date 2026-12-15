@@ -56,7 +56,8 @@ impl Service {
     }
 
     fn dbm(&self) -> Option<f64> {
-        self.strength.map(|strength| strength.clamp(0, 100) as f64 + STRENGTH_OFFSET)
+        // (not bounded: details show what the system gave, charts clamp to their scale)
+        self.strength.map(|strength| strength as f64 + STRENGTH_OFFSET)
     }
 }
 

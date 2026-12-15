@@ -7,6 +7,8 @@ Item {
     id: chart
 
     // the MastModel, or anything with its properties and methods
+    // name and unit of what is drawn along the axis
+    readonly property string axisName: model && model.axisName ? model.axisName : ""
     property var model
     // identifiers around the chart, with their arrows. without them the chart takes all the room
     property bool showTags: true
@@ -86,9 +88,9 @@ Item {
         return centreY + Math.sin(Logic.canvasAngle(turn)) * distance * radius
     }
 
-    // outline of an arc
+    // outline of an arc: from the start of the axis, or from its own start for a channel
     function trace(context, arc) {
-        var from = Logic.canvasAngle(model.arcStart)
+        var from = Logic.canvasAngle(model.arcStart + (arc.from || 0))
         // a full turn would draw nothing
         var to = Logic.canvasAngle(model.arcStart + Math.min(arc.sweep, 0.999))
         context.beginPath()
@@ -171,6 +173,8 @@ Item {
             }
             // marks of the scale around the chart, a number every other one
             var marks = chart.model.axisMarks
+            // number of the start of the axis: written with the name of the axis
+            var first = ""
             context.lineWidth = 1
             context.strokeStyle = Logic.cssColor(chart.textColor, 0.35)
             context.fillStyle = Logic.cssColor(Theme.secondaryColor, 0.7)
@@ -183,14 +187,20 @@ Item {
                 context.moveTo(chart.pixelX(at, 1), chart.pixelY(at, 1))
                 context.lineTo(chart.pixelX(at, numbered ? 1.035 : 1.02), chart.pixelY(at, numbered ? 1.035 : 1.02))
                 context.stroke()
+                if (numbered && marks[m].position < 0.001)
+                    first = marks[m].text
                 // (the end of the scale is where the arcs start: no number there)
-                if (numbered && chart.showTags && marks[m].position < 0.999)
+                else if (numbered && chart.showTags && marks[m].position < 0.999)
                     context.fillText(marks[m].text, chart.pixelX(at, 1.035) + Math.cos(Logic.canvasAngle(at)) * chart.fontSize * 1.1,
                                      chart.pixelY(at, 1.035) + Math.sin(Logic.canvasAngle(at)) * chart.fontSize * 0.8)
             }
 
             if (!chart.showTags)
                 return
+            // name of the axis where it starts, after the number there: centred on the end of the line
+            // arcs start from, where it takes the least of the room of the identifiers
+            context.fillText(first === "" ? chart.axisName : first + "  " + chart.axisName, chart.pixelX(chart.model.arcStart, 1.035),
+                             chart.pixelY(chart.model.arcStart, 1.035) + chart.fontSize * 0.8)
             var tags = chart.model.arcTags
             var boxes = []
             for (var t = 0; t < tags.length; t++) {

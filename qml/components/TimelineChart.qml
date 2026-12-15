@@ -10,6 +10,8 @@ Item {
     signal swiped()
 
     // the MastModel, or anything with its properties and methods
+    // name and unit of what is drawn along the axis
+    readonly property string axisName: model && model.axisName ? model.axisName : ""
     property var model
     // time runs along the long side: down when true (newest at the bottom), to the right otherwise
     property bool vertical: height > width
@@ -173,6 +175,13 @@ Item {
                     context.fillText(level.text, chart.plotX - Theme.paddingSmall, chart.pixelY(0, level.position))
                 }
             }
+            // name of the axis where it starts, at the old end of the chart, away from the identifiers
+            context.fillStyle = Logic.cssColor(Theme.secondaryColor, 0.7)
+            context.textAlign = "left"
+            context.textBaseline = chart.vertical ? "top" : "bottom"
+            context.fillText(chart.axisName, chart.pixelX(0, 0) + Theme.paddingSmall,
+                             chart.pixelY(0, 0) + (chart.vertical ? Theme.paddingSmall : -Theme.paddingSmall))
+            context.fillStyle = Logic.cssColor(Theme.secondaryColor)
             // time axis
             var ticks = chart.model.timeTicks
             for (var t = 0; t < ticks.length; t++) {

@@ -111,10 +111,11 @@ TestCase {
             closePath: function() { },
             arc: function(x, y, radius, from, to, back) { calls.push([radius, from, to, back]) }
         }
-        chart.trace(context, { inner: 0.5, outer: 0.75, sweep: 0.25 })
+        chart.trace(context, { inner: 0.5, outer: 0.75, from: 0.1, sweep: 0.25 })
         compare(calls.length, 2)
         fuzzyCompare(calls[0][0], chart.squeezed(0.75) * chart.radius, 1e-9)
-        fuzzyCompare(calls[0][1], Math.PI / 2, 1e-9)
+        // from its own start, not from the start of the axis
+        fuzzyCompare(calls[0][1], Math.PI / 2 + 0.2 * Math.PI, 1e-9)
         fuzzyCompare(calls[0][2], Math.PI, 1e-9)
         compare(calls[0][3], false)
         fuzzyCompare(calls[1][0], chart.squeezed(0.5) * chart.radius, 1e-9)

@@ -105,6 +105,19 @@ dbus-send --system --print-reply --dest=org.ofono <cell_path> org.nemomobile.ofo
   mcc/mnc/ci/tac). The single cell of the first run was the location.
 - Not yet tried: during active data or a call, on 3G/2G, in another location.
 
+### 3G on the C2 (2026-12-15)
+
+Read with `Cell.GetAll`, phone attached to a 3G cell of band 8:
+
+- serving cell: `mcc 208, mnc 20, lac 20091, cid 98913988, psc 97, uarfcn 2950,
+  signalStrength 138, bitErrorRate 255`
+- neighbour: `psc 285, uarfcn 2950, signalStrength 14` only
+- `signalStrength` is not always 0..31: 138 is in the 100..191 range of 3GPP 27.007
+  (received code power, level - 216 dBm, so -78 dBm). The neighbour uses the 0..31 scale
+  (-113 + 2 x 14 = -85 dBm). **Interpretation, not confirmed by another measure.**
+- `bitErrorRate` 255 means unknown, and neighbours have none: **no quality at all in 3G**
+  from this modem (no Ec/No either).
+
 ## 5. Existing apps
 
 None of these were installed or tested. No app was found that shows RSRP/RSRQ,

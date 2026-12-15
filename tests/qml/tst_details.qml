@@ -15,8 +15,6 @@ TestCase {
         ]
         property string detailsTitle: "517275-6"
         property string network: "Operator"
-        property string address: "10.0.0.1"
-        property string latency: "23 ms"
         property bool hasSelection: false
         property int cleared: 0
         function clearSelection() { cleared++ }
@@ -69,44 +67,6 @@ TestCase {
         compare(find(details.contentItem, "title").text, "517275-6")
         fake.detailsTitle = ""
         compare(find(details.contentItem, "title").text, "Not connected")
-    }
-
-    function test_the_latency_is_always_there() {
-        var latency = find(details.contentItem, "latency")
-        compare(latency.text, "23 ms")
-        verify(latency.parent.visible)
-        // still there, empty
-        fake.latency = ""
-        verify(latency.parent.visible)
-        compare(latency.text, "")
-        fake.latency = "23 ms"
-    }
-
-    function test_the_address_of_the_phone_is_always_there() {
-        var address = find(details.contentItem, "address")
-        compare(address.text, "10.0.0.1")
-        verify(address.parent.visible)
-        fake.address = ""
-        verify(address.parent.visible)
-        compare(address.text, "")
-        fake.address = "10.0.0.1"
-    }
-
-    function test_a_value_is_beside_its_name_when_both_fit() {
-        var address = find(details.contentItem, "address")
-        // (the texts of a BackgroundItem are in an item of its own)
-        var cell = address.parent
-        while (cell.inline === undefined)
-            cell = cell.parent
-        cell.width = 2000
-        verify(cell.inline)
-        verify(address.x > Theme.horizontalPageMargin)
-        compare(address.y, 0)
-        // not enough room: under its name
-        cell.width = 100
-        verify(!cell.inline)
-        compare(address.x, Theme.horizontalPageMargin)
-        verify(address.y > 0)
     }
 
     function test_the_selection_can_be_cleared() {

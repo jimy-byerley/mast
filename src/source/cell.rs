@@ -66,6 +66,47 @@ pub fn frequency(tech: Tech, channel: i64) -> Option<f64> {
     }
 }
 
+/// strength in dBm of the `signalStrength` of a 2G or 3G cell, as 3GPP 27.007 defines the levels:
+/// 0 to 31 in steps of 2 dB from -113 dBm; 100 to 191 the received code power, from -116 dBm in
+/// steps of 1 dB, which the modem of the C2 gives for the 3G cell it is attached to. the rest is unknown
+///
+/// a level past the end of its range is converted the same way rather than lost, so that the
+/// details show what the modem gave: charts bring it to the end of their scale. a negative one is
+/// taken as dBm already. only the values meaning unknown give nothing
+fn level_dbm(level: i64) -> Option<f64> {
+    match level {
+        99 | 255 | i64::MIN..=-200 | 256.. => None,
+        ..=-1 => Some(level as f64),
+        0..=98 => Some(-113.0 + 2.0 * level as f64),
+        100..=254 => Some(level as f64 - 216.0),
+    }
+}
+
+/// what a cell alone on its channel is compared to, dBm
+const NOISE: f64 = -105.0;
+
+/// give a quality to the 2G and 3G cells the modem gives none for (the C2 never does in 3G):
+/// an estimate of the share of the cell in all that is received on its channel, from the
+/// strengths of the cells seen on it. in dB it is put on the scale of `rsrq`
+pub fn estimate(readings: &mut [Reading]) {
+    let power = |dbm: f64| 10f64.powf(dbm / 10.0);
+    let seen: Vec<(Tech, i64, f64)> =
+        readings.iter().filter_map(|reading| Some((reading.key.tech, reading.key.channel, reading.strength?))).collect();
+    for reading in readings {
+        let (Some(strength), None, Tech::Gsm | Tech::Umts) = (reading.strength, reading.quality, reading.key.tech) else { continue };
+        let total: f64 = seen
+            .iter()
+            .filter(|(tech, channel, _)| *tech == reading.key.tech && *channel == reading.key.channel)
+            .map(|(_, _, other)| power(*other))
+            .sum::<f64>()
+            + power(NOISE);
+        let share = strength - 10.0 * total.log10();
+        let (worst, best) = super::Network::Cell.quality_scale();
+        reading.quality = Some(((share - worst) / (best - worst)).clamp(0.0, 1.0));
+        reading.values.push(("estimate".to_owned(), format!("{share:.0} dB")));
+    }
+}
+
 /// oFono reports powers and ratios as positive numbers, to be negated
 fn negative(value: i64) -> f64 {
     -(value.abs() as f64)
@@ -95,10 +136,9 @@ pub fn reading(kind: &str, registered: bool, props: &BTreeMap<String, i64>) -> O
         }
         // (the others are not cells)
         _ => (
-            // 0 to 31 in steps of 2 dB from -113 dBm, 99 when unknown
-            get("signalStrength").filter(|level| (0..=31).contains(level)).map(|level| -113.0 + 2.0 * level as f64),
-            // 0 (best) to 7, 99 when unknown
-            get("bitErrorRate").filter(|rate| (0..=7).contains(rate)).map(|rate| 1.0 - rate as f64 / 7.0),
+            get("signalStrength").and_then(level_dbm),
+            // 0 (best) to 7, 99 or 255 when unknown
+            get("bitErrorRate").filter(|rate| (0..99).contains(rate)).map(|rate| 1.0 - rate.min(7) as f64 / 7.0),
         ),
     };
     let name = match tech {
@@ -177,13 +217,14 @@ pub fn describe(key: &str) -> (&'static str, &'static str) {
         "uarfcn" => ("Channel", "Number of the 3G radio channel (UARFCN), which gives the band."),
         "arfcn" => ("Channel", "Number of the 2G radio channel (ARFCN), which gives the band."),
         "nrarfcn" => ("Channel", "Number of the 5G radio channel (NR-ARFCN), which gives the band."),
-        "signalStrength" => ("Signal level", "Raw level given by the modem. In 2G and 3G it goes from 0 to 31 in steps of 2 dB starting at -113 dBm. In 4G this modem seems to always answer 31."),
+        "estimate" => ("Estimated quality", "The modem measures no quality for this cell, so this is an estimate, the value drawn on the charts: the share of this cell in everything received on its channel, from the strengths of the cells seen on it. 0 dB when it is alone, lower when other cells are as strong."),
+        "signalStrength" => ("Signal level", "Raw level given by the modem. In 2G and 3G it goes from 0 to 31 in steps of 2 dB starting at -113 dBm, or from 100 to 191 in steps of 1 dB starting at -116 dBm. In 4G this modem seems to always answer 31."),
         "rsrp" => ("RSRP", "Reference signal received power: strength of this cell alone. Above -80 dBm is excellent, -80 to -95 good, -95 to -110 fair, below -110 poor."),
-        "rsrq" => ("RSRQ", "Reference signal received quality, the value drawn on the charts: how clean the signal is among everything received on the channel. Above -10 dB is good, -10 to -15 fair, below -15 poor. It drops with interference from other cells and when the cell is busy. It gives the color on the charts."),
+        "rsrq" => ("RSRQ", "Reference signal received quality, the value drawn on the charts: how clean the signal is among everything received on the channel. Above -10 dB is good, -10 to -15 fair, below -15 poor. It drops with interference from other cells and when the cell is busy."),
         "rssnr" => ("Signal to noise", "Reference signal to noise ratio. Above 20 dB is excellent, below 0 dB poor. This modem seems to always answer 0."),
         "cqi" => ("Channel quality", "Channel quality indicator the phone reports to the cell, 0 to 15. The cell picks the transmission speed from it."),
         "timingAdvance" => ("Timing advance", "How early the phone has to transmit for its signal to arrive on time, which grows with the distance to the antenna: about 78 m per unit in 4G, 550 m in 2G."),
-        "bitErrorRate" => ("Bit error rate", "Share of wrong bits received, 0 (best) to 7. It is the quality drawn on the charts in 2G and 3G."),
+        "bitErrorRate" => ("Bit error rate", "Share of wrong bits received, 0 (best) to 7; 99 or 255 when the modem does not know it. It is the quality drawn on the charts in 2G and 3G."),
         "ssRsrp" => ("SS-RSRP", "Strength of the 5G cell, measured on its synchronization signal."),
         "ssRsrq" => ("SS-RSRQ", "Quality of the 5G cell, measured on its synchronization signal."),
         "ssSinr" => ("SS-SINR", "Signal to interference and noise ratio of the 5G cell."),
@@ -284,7 +325,10 @@ impl Source for OfonoSource {
                     .map_or(false, |interfaces| interfaces.iter().any(|name| name == interface))
             };
             if has("org.nemomobile.ofono.CellInfo") {
+                // (cells are estimated modem by modem: each has its own antenna and operator)
+                let first = snapshot.readings.len();
                 self.cells(modem, &mut snapshot.readings);
+                estimate(&mut snapshot.readings[first..]);
             }
             if snapshot.network.is_none() && has("org.ofono.NetworkRegistration") {
                 snapshot.network = self.network(modem);
@@ -409,5 +453,71 @@ mod tests {
         assert!(close(frequency(Tech::Nr, 636_666), 3549.99));
         assert!(close(frequency(Tech::Nr, 156_510), 782.55));
         assert_eq!(frequency(Tech::Wifi5, 36), None);
+    }
+
+    /// the two 3G cells captured on the C2 on 2026-12-15
+    #[test]
+    fn wcdma_cells_of_the_c2() {
+        let serving = reading(
+            "wcdma",
+            true,
+            &props(&[("mcc", 208), ("mnc", 20), ("lac", 20091), ("cid", 98913988), ("psc", 97), ("uarfcn", 2950), ("signalStrength", 138), ("bitErrorRate", 255)]),
+        )
+        .unwrap();
+        assert_eq!(serving.key, ApKey { tech: Tech::Umts, channel: 2950, code: 97 });
+        assert!(serving.connected);
+        // a level above 100 is a code power
+        assert_eq!(serving.strength, Some(-78.0));
+        // the modem does not know the error rate: none before the estimate
+        assert_eq!(serving.quality, None);
+        // band 8
+        assert_eq!(serving.frequency, Some(930.0));
+
+        let neighbour = reading("wcdma", false, &props(&[("psc", 285), ("uarfcn", 2950), ("signalStrength", 14)])).unwrap();
+        assert_eq!(neighbour.strength, Some(-85.0));
+        assert_eq!(neighbour.quality, None);
+        assert_eq!(neighbour.label, "PSC 285");
+    }
+
+    #[test]
+    fn unknown_levels_give_no_strength() {
+        assert_eq!(level_dbm(99), None);
+        assert_eq!(level_dbm(255), None);
+        assert_eq!(level_dbm(i32::MAX as i64), None);
+        assert_eq!(level_dbm(0), Some(-113.0));
+        assert_eq!(level_dbm(191), Some(-25.0));
+        // past the end of the range: converted the same way, charts clamp
+        assert_eq!(level_dbm(40), Some(-33.0));
+        assert_eq!(level_dbm(200), Some(-16.0));
+        assert_eq!(super::super::Network::Cell.strength_fraction(-16.0), 1.0);
+        // already dBm
+        assert_eq!(level_dbm(-78), Some(-78.0));
+    }
+
+    #[test]
+    fn cells_without_quality_get_an_estimate() {
+        let wcdma = |psc: i64, level: i64, uarfcn: i64| {
+            reading("wcdma", false, &props(&[("psc", psc), ("uarfcn", uarfcn), ("signalStrength", level)])).unwrap()
+        };
+        // -78 and -85 dBm on one channel, -85 dBm alone on another
+        let mut cells = vec![wcdma(97, 138, 2950), wcdma(285, 14, 2950), wcdma(3, 14, 10787)];
+        let mut measured = reading("wcdma", false, &props(&[("psc", 4), ("uarfcn", 2950), ("signalStrength", 131), ("bitErrorRate", 7)])).unwrap();
+        measured.strength = None;
+        cells.push(measured);
+        cells.push(reading("lte", false, &props(&[("pci", 5), ("earfcn", 6200), ("rsrp", 90)])).unwrap());
+        estimate(&mut cells);
+        let value = |cell: &Reading| cell.values.iter().find(|(key, _)| key == "estimate").map(|(_, text)| text.clone());
+        // the strongest takes most of the channel, the other is 7 dB under it
+        assert_eq!(value(&cells[0]).as_deref(), Some("-1 dB"));
+        assert_eq!(value(&cells[1]).as_deref(), Some("-8 dB"));
+        assert!(cells[0].quality.unwrap() > cells[1].quality.unwrap());
+        assert!((cells[1].quality.unwrap() - (25.0 - 7.8) / 22.0).abs() < 0.01);
+        // alone: nothing but noise under it
+        assert_eq!(value(&cells[2]).as_deref(), Some("-0 dB"));
+        assert_eq!(cells[2].quality, Some(1.0));
+        // a measured quality is kept, and 4G is left alone
+        assert_eq!(cells[3].quality, Some(0.0));
+        assert_eq!(value(&cells[3]), None);
+        assert_eq!(cells[4].quality, None);
     }
 }

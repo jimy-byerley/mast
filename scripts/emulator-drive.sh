@@ -43,7 +43,7 @@ scp -q -r -P 2223 $SSH_OPTIONS qml root@127.0.0.1:/usr/share/mast/
 scp -q -P 2223 $SSH_OPTIONS "$DRIVEN" root@127.0.0.1:/usr/share/mast/qml/pages/MainPage.qml
 # the screenshot service only answers to the privileged group
 ssh -p 2223 $SSH_OPTIONS root@127.0.0.1 'id -Gn defaultuser | grep -qw privileged || usermod -a -G privileged defaultuser'
-user "$SESSION"' pkill -x mast; sleep 0.5; MAST_FAKE=1 QT_LOGGING_TO_CONSOLE=1 setsid mast > /tmp/mast.log 2>&1 < /dev/null &'
+user "$SESSION"' pkill -x mast; sleep 0.5; MAST_FAKE='"${MAST_FAKE:-1}"' QT_LOGGING_TO_CONSOLE=1 setsid mast > /tmp/mast.log 2>&1 < /dev/null &'
 
 for ((step = 0; step < $#; step++)); do
     for ((wait = 0; wait < 100; wait++)); do

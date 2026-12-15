@@ -2,8 +2,8 @@ import QtQuick 2.0
 import Sailfish.Silica 1.0
 import "../components"
 
-// network type buttons, the chart (a swipe across it shows the other one), details of the
-// selected access point
+// network type buttons, the connection of the phone, the chart (a swipe across it shows the other
+// one), details of the selected access point
 Page {
     id: page
 
@@ -44,6 +44,7 @@ Page {
             enabled: false
         }
     }
+    // (the two buttons every network has are at the end: they stay in place when the network changes)
     // what the charts draw along their axis: the quality, or the channel
     IconButton {
         id: plotButton
@@ -62,8 +63,8 @@ Page {
         id: legendButton
         objectName: "legend"
         anchors {
-            right: scanButton.visible ? scanButton.left : parent.right
-            rightMargin: scanButton.visible ? Theme.paddingMedium : Theme.horizontalPageMargin
+            right: parent.right
+            rightMargin: Theme.horizontalPageMargin
             verticalCenter: bar.verticalCenter
         }
         icon.source: "image://theme/icon-m-question"
@@ -91,8 +92,8 @@ Page {
         id: refreshButton
         objectName: "refresh"
         anchors {
-            right: parent.right
-            rightMargin: Theme.horizontalPageMargin
+            right: plotButton.left
+            rightMargin: Theme.paddingMedium
             verticalCenter: bar.verticalCenter
         }
         visible: page.network === "wifi"
@@ -106,11 +107,22 @@ Page {
             running: refreshButton.visible && !refreshButton.enabled
         }
     }
+    // above the chart
+    Connection {
+        id: connection
+        y: bar.height
+        width: block.width
+        model: page.model
+        onDescribed: {
+            explanation.title = label
+            explanation.text = description
+        }
+    }
     Item {
         id: block
-        y: bar.height
+        y: connection.y + connection.height
         width: page.isLandscape ? Math.round(page.width * 0.62) : page.width
-        height: page.isLandscape ? page.height - y : Math.round((page.height - y) * 0.6)
+        height: page.isLandscape ? page.height - y : Math.round((page.height - bar.height) * 0.6) - connection.height
 
         TimelineChart {
             anchors {
