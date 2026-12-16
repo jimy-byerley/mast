@@ -117,6 +117,11 @@ impl Tech {
             Tech::Wifi6 => "6 GHz",
         }
     }
+
+    pub fn from_name(name: &str) -> Option<Tech> {
+        const ALL: [Tech; 7] = [Tech::Gsm, Tech::Umts, Tech::Lte, Tech::Nr, Tech::Wifi24, Tech::Wifi5, Tech::Wifi6];
+        ALL.into_iter().find(|tech| tech.name() == name)
+    }
 }
 
 /// what tells an access point from another over time.

@@ -24,8 +24,6 @@ make a antena monitoring utility covering
 main page has 
 - buttons at the top for the 3 network types supported: cell, wifi, bluetooth (icons)
 - button to change the chart type
-- button to save recording (with a name given)
-- button to show the list of records and open one
 
 timeline chart
 - long direction of screen is time
@@ -52,7 +50,9 @@ selecting a line in timeline chart or a angular region in the state char shows d
 
 under no selection it shows it for current connected access point
 
-sliding the page down gives option to save or load a file
+sliding the page down gives
+- button to save recording (with a name given)
+- button to show the list of records and open one
 
 # history
 

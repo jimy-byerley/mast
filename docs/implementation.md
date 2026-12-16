@@ -4,7 +4,7 @@ choices marked *(to confirm)* were made during the implementation and are listed
 
 ## done so far
 
-- cell networks and wifi, live recording only. the bluetooth button is shown disabled. the save and records buttons, and viewing a record, are not there yet
+- cell networks and wifi, recorded live, saved to recordings and viewed from them. the bluetooth button is shown disabled
 - every network type is recorded from the start of the app, each by its own thread with its own history (`Network` in `src/source/mod.rs`); the buttons only choose which one shows. each keeps its own selection and its own error. the time window is shared
 
 ## reading the cells
@@ -46,6 +46,18 @@ choices marked *(to confirm)* were made during the implementation and are listed
 - `src/history/` keeps one track per cell or access point: runs of consecutive readings. one missing from a reading ends its run; so do two readings more than 90 s apart (400 s for wifi), so that a sleep of the phone is not drawn as a line
 - a track is forgotten 2 hours after the cell was last seen
 - the state chart shows the newest reading only
+
+## recordings
+
+- a recording is one JSON file, `<name>.json` in `~/Documents/Mast`, holding every network type (`src/history/record.rs`). chosen by the architect over CSV, JSON lines, SQLite, a binary format, MCAP, Arrow and Parquet: it holds the whole recording in one file that a script or a text editor reads. written and read with `serde_json`
+- it has what the history has in memory: for each access point what tells it from the others, its last reading with all its values, and its runs of points; the changes of address of the phone; the name of the operator. not the values at every past moment, not the latency. about 0.3 MB for 2 hours
+- layout, version 1: `format` (`mast`), `version`, `app` (version of the app), `saved`, and `networks` by name (`cell`, `wifi`), each with `latest`, `network`, `address`, `addresses` and `tracks`. a track has `tech` (the name of its ring, `4G`, `5 GHz`), `channel`, `code`, `label`, `name`, `connected`, `last_time`, `strength`, `quality`, `frequency`, `values` and `segments`; a point is `[time, strength in dBm, quality from 0 to 1 or null, frequency in MHz or null, attached 0 or 1]`. times are seconds since 1970, to the millisecond
+- a file of a later version, of another format or that cannot be read is not opened, and the list of recordings says why. fields that are missing are taken as empty, so that a file written by hand or by a script opens
+- the name of a recording is the name of its file: no `/`, no control character, not starting with a dot, at most 80 characters. the dialog proposes the date and the time. saving under a name already used replaces, after the dialog said so. the file is written beside and renamed, so a save that fails leaves nothing
+- the menu pulled down from the main page has `Save recording` and `Recordings`. there are no buttons for them at the top: with wifi the bar already has 7 buttons, the width of the C2 in portrait *(to confirm)*. the charts keep the drags that start on them, so the menu is pulled from the rest of the page
+- the list of recordings is what the folder has, the newest first, with the date and the size of each file; a long press gives `Delete`, which waits 5 s for a cancel
+- viewing a recording: the charts, the details, the address and the cover show it instead of what is recorded now, which goes on being recorded. a strip under the buttons has the return button, the name and the date it was saved. the time window goes to the end of the recording, the state chart shows its newest reading. errors of the live reading and the wifi scan and refresh buttons do not show. on return the time window and the selections are as they were before
+- saving while a recording is viewed is not offered: what is saved is always what is recorded now
 
 ## charts
 

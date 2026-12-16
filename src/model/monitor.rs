@@ -1,5 +1,6 @@
 //! the recording and the charts, as QML sees them
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use qmetaobject::prelude::*;
@@ -7,6 +8,7 @@ use qmetaobject::{QPointer, QVariantList, QVariantMap};
 
 use super::view::{Chart, View};
 use crate::chart::{self, state, timeline, Metric};
+use crate::history::record::{self, Record};
 use crate::history::History;
 use crate::recorder::{self, Recorder};
 use crate::source::cell::OfonoSource;
@@ -59,6 +61,24 @@ fn latency_text(latency: f64) -> String {
 
 fn ring_names(kind: Network) -> QVariantList {
     kind.rings().iter().map(|tech| QVariant::from(QString::from(tech.name()))).collect()
+}
+
+/// the history the charts show: the one of the recording that is viewed, or the live one.
+/// (a function of the fields and not of the model, for what it borrows)
+fn shown<'a>(viewed: &'a Option<Record>, histories: &'a [History; 2], kind: Network) -> &'a History {
+    match viewed {
+        Some(record) => &record.histories[kind.index()],
+        None => &histories[kind.index()],
+    }
+}
+
+/// size of a file as it is shown
+fn size_text(bytes: u64) -> String {
+    if bytes < 1_000_000 {
+        format!("{} kB", (bytes + 999) / 1000)
+    } else {
+        format!("{:.1} MB", bytes as f64 / 1e6)
+    }
 }
 
 #[allow(non_snake_case)]
@@ -131,6 +151,17 @@ pub struct MastModel {
     scanning: qt_property!(bool; NOTIFY error_changed),
     error_changed: qt_signal!(),
 
+    /// a recording is shown instead of what is recorded now
+    viewing: qt_property!(bool; NOTIFY records_changed),
+    recordName: qt_property!(QString; NOTIFY records_changed),
+    /// when it was saved, milliseconds since the unix epoch
+    recordSaved: qt_property!(f64; NOTIFY records_changed),
+    /// the saved recordings, newest first: `name`, `modified` (milliseconds), `size` (text)
+    records: qt_property!(QVariantList; NOTIFY records_changed),
+    /// why the last save, opening or deletion failed, until the next one
+    notice: qt_property!(QString; NOTIFY records_changed),
+    records_changed: qt_signal!(),
+
     /// number of colors of the quality scale
     buckets: qt_property!(i32; CONST),
     /// place of the start of the arcs, and radius of the empty centre of the state chart
@@ -152,9 +183,22 @@ pub struct MastModel {
     selectTrack: qt_method!(fn(&mut self, track: i32)),
     clearSelection: qt_method!(fn(&mut self)),
     setShown: qt_method!(fn(&mut self, shown: bool)),
+    saveRecord: qt_method!(fn(&mut self, name: QString) -> bool),
+    openRecord: qt_method!(fn(&mut self, name: QString) -> bool),
+    closeRecord: qt_method!(fn(&mut self)),
+    deleteRecord: qt_method!(fn(&mut self, name: QString) -> bool),
+    listRecords: qt_method!(fn(&mut self)),
+    recordExists: qt_method!(fn(&self, name: QString) -> bool),
+    recordNameValid: qt_method!(fn(&self, name: QString) -> bool),
 
     /// one per network, in the order of `Network::ALL`
     histories: [History; 2],
+    /// the recording shown instead of them
+    viewed: Option<Record>,
+    /// the time window and the selections of the live recording, while a recording is viewed
+    live: Option<(View, [Option<ApKey>; 2])>,
+    /// where recordings are kept
+    folder: PathBuf,
     recorders: Vec<Recorder>,
     errors: [String; 2],
     asked: [bool; 2],
@@ -207,6 +251,12 @@ impl Default for MastModel {
             refreshing: false,
             scanning: false,
             error_changed: Default::default(),
+            viewing: false,
+            recordName: Default::default(),
+            recordSaved: 0.0,
+            records: Default::default(),
+            notice: Default::default(),
+            records_changed: Default::default(),
             buckets: chart::BUCKETS as i32,
             arcStart: state::START,
             centre: state::CENTRE,
@@ -225,7 +275,17 @@ impl Default for MastModel {
             selectTrack: Default::default(),
             clearSelection: Default::default(),
             setShown: Default::default(),
+            saveRecord: Default::default(),
+            openRecord: Default::default(),
+            closeRecord: Default::default(),
+            deleteRecord: Default::default(),
+            listRecords: Default::default(),
+            recordExists: Default::default(),
+            recordNameValid: Default::default(),
             histories: Network::ALL.map(History::new),
+            viewed: None,
+            live: None,
+            folder: record::folder(),
             recorders: Vec::new(),
             errors: Default::default(),
             asked: [false; 2],
@@ -247,7 +307,8 @@ impl MastModel {
         self.errors[kind.index()] = match result {
             Ok(snapshot) => {
                 self.histories[kind.index()].push(snapshot);
-                if kind == self.kind {
+                // (a recording that is viewed does not move)
+                if kind == self.kind && self.viewed.is_none() {
                     self.publish();
                 }
                 String::new()
@@ -265,10 +326,11 @@ impl MastModel {
     }
 
     fn publish_error(&mut self) {
-        let error = &self.errors[self.kind.index()];
-        let asked = self.asked[self.kind.index()];
-        if self.error.to_string() != *error || self.refreshing != asked {
-            self.error = QString::from(error.as_str());
+        // what the live source says is not about the recording that is viewed
+        let error = if self.viewed.is_some() { "" } else { self.errors[self.kind.index()].as_str() };
+        let asked = self.asked[self.kind.index()] && self.viewed.is_none();
+        if self.error.to_string() != error || self.refreshing != asked {
+            self.error = QString::from(error);
             self.refreshing = asked;
             self.error_changed();
         }
@@ -276,7 +338,7 @@ impl MastModel {
 
     /// oldest and newest recorded times
     fn bounds(&self) -> (f64, f64) {
-        let history = &self.histories[self.kind.index()];
+        let history = shown(&self.viewed, &self.histories, self.kind);
         let latest = history.latest().unwrap_or_else(recorder::now);
         (history.earliest().unwrap_or(latest), latest)
     }
@@ -288,7 +350,7 @@ impl MastModel {
     }
 
     fn publish_timeline(&mut self) {
-        let history = &self.histories[self.kind.index()];
+        let history = shown(&self.viewed, &self.histories, self.kind);
         let (_, latest) = self.bounds();
         let (start, end) = self.view.window(latest);
         let selected = self.view.selected.and_then(|key| history.track(key));
@@ -353,7 +415,7 @@ impl MastModel {
     }
 
     fn publish_state(&mut self) {
-        let history = &self.histories[self.kind.index()];
+        let history = shown(&self.viewed, &self.histories, self.kind);
         let selected = self.view.selected.and_then(|key| history.track(key));
         let arcs = state::layout(history, self.metric);
         self.arcs = arcs
@@ -408,7 +470,7 @@ impl MastModel {
     }
 
     fn publish_details(&mut self) {
-        let history = &self.histories[self.kind.index()];
+        let history = shown(&self.viewed, &self.histories, self.kind);
         // a selected access point that is not recorded anymore is not selected anymore
         if self.view.selected.map_or(false, |key| history.track(key).is_none()) {
             self.view.selected = None;
@@ -448,12 +510,31 @@ impl MastModel {
     }
 
     fn select(&mut self, track: Option<usize>) {
-        let history = &self.histories[self.kind.index()];
+        let history = shown(&self.viewed, &self.histories, self.kind);
         let key = track.and_then(|index| history.tracks.get(index)).map(|track| track.key);
         if key != self.view.selected {
             self.view.selected = key;
             self.publish();
         }
+    }
+
+    /// say what shows: a recording, or what is recorded now
+    fn publish_records(&mut self, notice: &str) {
+        self.viewing = self.viewed.is_some();
+        self.recordName = QString::from(self.viewed.as_ref().map_or("", |record| record.name.as_str()));
+        self.recordSaved = self.viewed.as_ref().map_or(0.0, |record| record.saved * 1000.0);
+        self.notice = QString::from(notice);
+        self.records = record::list(&self.folder)
+            .iter()
+            .map(|entry| {
+                let mut map = QVariantMap::default();
+                text(&mut map, "name", &entry.name);
+                insert(&mut map, "modified", entry.modified * 1000.0);
+                text(&mut map, "size", &size_text(entry.size));
+                QVariant::from(map)
+            })
+            .collect();
+        self.records_changed();
     }
 
     fn interval(&self, kind: Network) -> Duration {
@@ -613,6 +694,78 @@ impl MastModel {
         for (kind, recorder) in Network::ALL.into_iter().zip(&self.recorders) {
             recorder.set_interval(self.interval(kind));
         }
+    }
+}
+
+#[allow(non_snake_case)]
+impl MastModel {
+    /// save what is recorded now, of every network, under a name. a recording of that name is
+    /// replaced. false when it failed: `notice` says why
+    fn saveRecord(&mut self, name: QString) -> bool {
+        let saved = record::save(&self.folder, name.to_string().trim(), &self.histories, recorder::now());
+        self.publish_records(saved.as_ref().err().map_or("", |error| error.as_str()));
+        saved.is_ok()
+    }
+
+    /// show a recording instead of what is recorded now, which goes on being recorded
+    fn openRecord(&mut self, name: QString) -> bool {
+        match record::load(&self.folder, &name.to_string()) {
+            Ok(record) => {
+                // (the first recording opened keeps what the live one looked like)
+                if self.live.is_none() {
+                    self.selections[self.kind.index()] = self.view.selected;
+                    self.live = Some((self.view.clone(), self.selections));
+                }
+                self.viewed = Some(record);
+                self.selections = [None; 2];
+                self.view.selected = None;
+                self.view.end = None;
+                self.publish_records("");
+                self.publish();
+                self.publish_error();
+                true
+            }
+            Err(error) => {
+                self.publish_records(&error);
+                false
+            }
+        }
+    }
+
+    /// back to what is recorded now
+    fn closeRecord(&mut self) {
+        if self.viewed.take().is_none() {
+            return;
+        }
+        if let Some((view, selections)) = self.live.take() {
+            self.selections = selections;
+            self.view.selected = selections[self.kind.index()];
+            self.view.span = view.span;
+            self.view.end = view.end;
+        }
+        self.publish_records("");
+        self.publish();
+        self.publish_error();
+    }
+
+    fn deleteRecord(&mut self, name: QString) -> bool {
+        let deleted = record::delete(&self.folder, &name.to_string());
+        self.publish_records(deleted.as_ref().err().map_or("", |error| error.as_str()));
+        deleted.is_ok()
+    }
+
+    /// read the folder of the recordings again
+    fn listRecords(&mut self) {
+        let notice = self.notice.to_string();
+        self.publish_records(&notice);
+    }
+
+    fn recordExists(&self, name: QString) -> bool {
+        record::exists(&self.folder, name.to_string().trim())
+    }
+
+    fn recordNameValid(&self, name: QString) -> bool {
+        record::valid_name(name.to_string().trim())
     }
 }
 
@@ -896,5 +1049,103 @@ mod tests {
         assert_eq!(model.latency.to_string(), "no reply");
         model.receive(Network::Cell, Ok(snapshot(5.0, vec![cell(1, true, -90.0)])));
         assert_eq!(model.latency.to_string(), "");
+    }
+
+    /// a model keeping its recordings in a folder of the test
+    fn recording(test: &str) -> (MastModel, crate::history::record::tests::Scratch) {
+        let scratch = crate::history::record::tests::Scratch::new(test);
+        let mut model = model();
+        model.folder = scratch.0.clone();
+        (model, scratch)
+    }
+
+    #[test]
+    fn a_recording_is_saved_and_listed() {
+        let (mut model, _scratch) = recording("model-save");
+        assert!(model.recordNameValid("walk".into()));
+        assert!(!model.recordNameValid("a/b".into()));
+        assert!(!model.recordExists("walk".into()));
+        assert!(model.saveRecord(" walk ".into()));
+        assert!(model.recordExists("walk".into()));
+        assert_eq!(model.records.len(), 1);
+        assert_eq!(field(&model.records[0], "name"), "walk");
+        assert!(field(&model.records[0], "size").ends_with(" kB"));
+        assert_eq!(model.notice.to_string(), "");
+        assert!(!model.viewing);
+        assert!(model.deleteRecord("walk".into()));
+        assert_eq!(model.records.len(), 0);
+    }
+
+    #[test]
+    fn a_failure_is_told() {
+        let (mut model, _scratch) = recording("model-fail");
+        assert!(!model.saveRecord("a/b".into()));
+        assert!(model.notice.to_string() != "");
+        assert!(!model.openRecord("nothing".into()));
+        assert!(model.notice.to_string().contains("nothing"));
+        assert!(!model.viewing);
+        // until the next thing that works
+        assert!(model.saveRecord("walk".into()));
+        assert_eq!(model.notice.to_string(), "");
+    }
+
+    #[test]
+    fn a_recording_shows_while_recording_goes_on() {
+        let (mut model, _scratch) = recording("model-view");
+        assert!(model.saveRecord("walk".into()));
+        // the live recording goes on with another cell, and a window that was moved
+        model.selectTrack(1);
+        model.zoom(0.1, 0.5);
+        model.pan(0.5);
+        assert!(!model.following);
+        for step in 21..=40 {
+            model.receive(Network::Cell, Ok(snapshot(step as f64 * 5.0, vec![cell(3, true, -70.0)])));
+        }
+        assert_eq!(model.connectedId.to_string(), "cell3");
+
+        assert!(model.openRecord("walk".into()));
+        assert!(model.viewing);
+        assert_eq!(model.recordName.to_string(), "walk");
+        assert!(model.recordSaved > 0.0);
+        assert_eq!(model.connectedId.to_string(), "cell1");
+        assert_eq!(model.connectedStrength.to_string(), "-92 dBm");
+        assert_eq!(model.arcs.len(), 2);
+        assert_eq!(model.address.to_string(), "10.0.0.1");
+        assert_eq!(model.latency.to_string(), "");
+        assert!(model.following);
+        assert!(!model.hasSelection);
+
+        // what is received meanwhile is recorded, and does not show
+        let ticks = model.timeTicks.len();
+        model.receive(Network::Cell, Ok(snapshot(205.0, vec![cell(4, true, -60.0)])));
+        model.receive(Network::Cell, Err("no modem".to_owned()));
+        assert_eq!(model.connectedId.to_string(), "cell1");
+        assert_eq!(model.timeTicks.len(), ticks);
+        assert_eq!(model.error.to_string(), "");
+        model.selectTrack(0);
+        assert_eq!(model.detailsTitle.to_string(), "cell1");
+
+        model.closeRecord();
+        assert!(!model.viewing);
+        assert_eq!(model.recordName.to_string(), "");
+        assert_eq!(model.connectedId.to_string(), "cell4");
+        assert_eq!(model.error.to_string(), "no modem");
+        // as it was looked at before
+        assert!(!model.following);
+        assert_eq!(model.detailsTitle.to_string(), "PCI 2");
+        assert!(model.hasSelection);
+    }
+
+    #[test]
+    fn a_recording_has_every_network() {
+        let (mut model, _scratch) = recording("model-networks");
+        model.receive(Network::Wifi, Ok(snapshot(100.0, vec![access_point(1, true, -50.0)])));
+        assert!(model.saveRecord("both".into()));
+        model.receive(Network::Wifi, Ok(snapshot(160.0, vec![access_point(1, true, -50.0), access_point(2, false, -70.0)])));
+        assert!(model.openRecord("both".into()));
+        model.setNetworkType("wifi".into());
+        assert_eq!(model.arcs.len(), 1);
+        model.closeRecord();
+        assert_eq!(model.arcs.len(), 2);
     }
 }
